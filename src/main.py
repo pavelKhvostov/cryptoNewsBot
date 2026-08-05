@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import signal
 import time
+from logging.handlers import RotatingFileHandler
+from pathlib import Path
 from typing import NamedTuple
 
 from aiogram import Bot
@@ -19,8 +22,10 @@ from src.collectors.rss_poller import RssPoller
 from src.collectors.tg_listener import TgListener
 from src.config import Config, ConfigError
 from src.db import Database
+from src.delivery import templates
 from src.delivery.bot import create_dispatcher
 from src.delivery.sender import Sender
+from src.ops.health import HealthMonitor
 from src.models import RawItem
 from src.pipeline import dedup
 from src.pipeline.normalizer import normalize
@@ -43,7 +48,18 @@ SourceMap = dict[tuple[str, str], SourceInfo]
 
 
 def setup_logging() -> None:
-    logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO").upper(), format=LOG_FORMAT)
+    """stdout + ротация data/sentinel.log (10 МБ × 5), уровень из LOG_LEVEL."""
+    Path("data").mkdir(exist_ok=True)
+    logging.basicConfig(
+        level=os.environ.get("LOG_LEVEL", "INFO").upper(),
+        format=LOG_FORMAT,
+        handlers=[
+            logging.StreamHandler(),
+            RotatingFileHandler(
+                "data/sentinel.log", maxBytes=10 * 1024 * 1024, backupCount=5, encoding="utf-8"
+            ),
+        ],
+    )
 
 
 async def register_sources(db: Database, config: Config) -> SourceMap:
@@ -124,28 +140,44 @@ async def run() -> None:
         loop.add_signal_handler(sig, stop.set)
 
     ff_source_id = await db.upsert_source("ff_calendar", "ff", "ForexFactory")
-    calendar = FfCalendar(config, db, ff_source_id)
+    monitor = HealthMonitor(bot, config.owner_chat_id)
+    calendar = FfCalendar(config, db, ff_source_id, ops=monitor)
+
+    monitor.register("RSS", timeout_seconds=600)  # спецификация: молчание >10 мин — алерт
+    monitor.register("FF-календарь", timeout_seconds=config.intervals.ff_calendar_seconds * 2 + 300)
 
     tasks = [
-        asyncio.create_task(RssPoller(config, queue).run(), name="rss_poller"),
+        asyncio.create_task(RssPoller(config, queue, ops=monitor).run(), name="rss_poller"),
         asyncio.create_task(pipeline_worker(queue, db, config, sources, scorer), name="pipeline"),
         asyncio.create_task(Sender(bot, db, config).run(), name="sender"),
         asyncio.create_task(dispatcher.start_polling(bot, handle_signals=False), name="bot"),
         asyncio.create_task(calendar.run_poller(), name="ff_poller"),
         asyncio.create_task(calendar.run_scheduler(), name="ff_scheduler"),
+        asyncio.create_task(monitor.run(), name="health"),
     ]
     if config.telegram_enabled:
-        tasks.append(asyncio.create_task(TgListener(config, queue).run(), name="tg_listener"))
+        monitor.register("Telegram", timeout_seconds=600)
+        tasks.append(asyncio.create_task(TgListener(config, queue, ops=monitor).run(), name="tg_listener"))
     else:
         log.warning(
             "TG_API_ID/TG_API_HASH не заполнены — Telegram-каналы отключены, работаю только на RSS"
         )
     if config.cryptopanic_token:
-        tasks.append(asyncio.create_task(CryptopanicPoller(config, queue).run(), name="cryptopanic"))
+        monitor.register("CryptoPanic", timeout_seconds=config.intervals.cryptopanic_seconds * 4 + 300)
+        tasks.append(
+            asyncio.create_task(CryptopanicPoller(config, queue, ops=monitor).run(), name="cryptopanic")
+        )
     else:
         log.info("CRYPTOPANIC_TOKEN не задан — коллектор CryptoPanic выключен")
     stop_task = asyncio.create_task(stop.wait(), name="stop")
     log.info("CryptoNews Sentinel запущен")
+
+    if config.owner_chat_id is not None:
+        try:
+            await bot.send_message(config.owner_chat_id, templates.STARTUP_ALERT)
+        except Exception as exc:  # владелец мог не нажать /start — не критично
+            log.info("Стартовый алерт не доставлен: %s", exc)
+
     try:
         done, _ = await asyncio.wait([*tasks, stop_task], return_when=asyncio.FIRST_COMPLETED)
         for task in done:
@@ -153,8 +185,14 @@ async def run() -> None:
                 raise task.exception()  # type: ignore[misc]
         log.info("Получен сигнал остановки, завершаюсь")
     finally:
+        # graceful shutdown: гасим коллекторов, даём пайплайну дописать очередь, закрываем всё
+        pipeline_task = next(task for task in tasks if task.get_name() == "pipeline")
         for task in (*tasks, stop_task):
-            task.cancel()
+            if task is not pipeline_task:
+                task.cancel()
+        with contextlib.suppress(asyncio.TimeoutError, TimeoutError):
+            await asyncio.wait_for(queue.join(), timeout=5)
+        pipeline_task.cancel()
         await asyncio.gather(*tasks, stop_task, return_exceptions=True)
         await bot.session.close()
         await db.close()

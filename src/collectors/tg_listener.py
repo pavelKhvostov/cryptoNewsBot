@@ -11,11 +11,13 @@ from telethon.errors import FloodWaitError
 
 from src.config import ChannelConfig, Config
 from src.models import RawItem
+from src.ops.health import HealthMonitor
 
 log = logging.getLogger(__name__)
 
 SESSION_DIR = "data"
 TITLE_MAX_LEN = 200
+KEEPALIVE_INTERVAL = 60
 _SEEN_GROUPS_MAX = 256
 _NUMERIC_ID = re.compile(r"-?\d+")
 
@@ -25,9 +27,15 @@ class InvalidSessionError(RuntimeError):
 
 
 class TgListener:
-    def __init__(self, config: Config, queue: "asyncio.Queue[RawItem]") -> None:
+    def __init__(
+        self,
+        config: Config,
+        queue: "asyncio.Queue[RawItem]",
+        ops: HealthMonitor | None = None,
+    ) -> None:
         self._config = config
         self._queue = queue
+        self._ops = ops
         # peer_id -> (конфиг канала, username для t.me-ссылок)
         self._chats: dict[int, tuple[ChannelConfig, str | None]] = {}
         self._seen_groups: OrderedDict[int, None] = OrderedDict()  # альбомы: только первое сообщение
@@ -50,11 +58,22 @@ class TgListener:
                 await asyncio.Event().wait()  # остальные коллекторы продолжают работать
             client.add_event_handler(self._on_new_message, events.NewMessage(chats=list(self._chats)))
             log.info("TG-коллектор слушает каналов: %d", len(self._chats))
-            await client.run_until_disconnected()
+            keepalive = asyncio.create_task(self._keepalive(client))
+            try:
+                await client.run_until_disconnected()
+            finally:
+                keepalive.cancel()
             log.error("Telethon отключился и не восстановился — TG-коллектор остановлен")
             await asyncio.Event().wait()
         finally:
             await client.disconnect()
+
+    async def _keepalive(self, client: TelegramClient) -> None:
+        """Heartbeat, пока соединение живо: TG — push-канал, тишина ночью нормальна."""
+        while True:
+            if self._ops is not None and client.is_connected():
+                self._ops.beat("Telegram")
+            await asyncio.sleep(KEEPALIVE_INTERVAL)
 
     async def _resolve_channels(self, client: TelegramClient) -> None:
         for channel in self._config.telegram_channels:

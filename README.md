@@ -2,7 +2,7 @@
 
 Telegram-бот: собирает крипто-новости (Telethon-каналы + RSS), дедуплицирует, скорит и присылает подписчикам в личку только рыночно значимое. Документация: `PROJECT_IDEA.md` (зачем), `SPECIFICATION.md` (единственный источник требований), `CLAUDE.md` (правила проекта).
 
-**Статус: Фаза 3** — RSS (+опционально Telethon) коллекторы, макро-календарь ForexFactory (анонсы high-impact USD/EUR/CNY событий за 60 и 5 минут), дедуп (точный + нечёткий rapidfuzz), LLM-скоринг Groq с русским саммари и подробным пересказом (фолбэк — keywords), картинки статей через превью ссылок, команды /start /stop /status /threshold /categories /quiet /help + владельцу /sources /mute_source /unmute_source. Фаза 4 (ops: healthcheck, алерты, лог-ротация) — впереди.
+**Статус: все 4 фазы готовы.** Коллекторы RSS (+опционально Telethon), макро-календарь ForexFactory (анонсы high-impact USD/EUR/CNY событий за 60 и 5 минут), дедуп (точный + нечёткий rapidfuzz), LLM-скоринг Groq с русским саммари и подробным пересказом (фолбэк — keywords), картинки статей через превью ссылок, команды /start /stop /status /threshold /categories /quiet /help + владельцу /sources /mute_source /unmute_source. Ops: health-алерты владельцу при молчании коллектора >10 мин, алерт при рестарте, лог-ротация data/sentinel.log (10 МБ × 5), graceful shutdown, Docker restart: always.
 
 Для LLM-аналитики нужен `GROQ_API_KEY` (console.groq.com, бесплатно); без него бот работает в keyword-режиме с английскими заголовками. Коллектор CryptoPanic написан, но выключен: их API стал платным (от $50/нед) — включится сам, если вписать `CRYPTOPANIC_TOKEN`. Поле actual в XML ForexFactory не отдаётся — «факт vs прогноз» сработает, только если фид начнёт его публиковать; анонсы работают всегда.
 

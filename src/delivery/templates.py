@@ -76,6 +76,10 @@ NOT_SUBSCRIBED = "Ты ещё не подписан. Жми /start."
 
 UNKNOWN = "Не понял. /help — список команд."
 
+STARTUP_ALERT = "🤖 Бот запущен. Пропущенное за время простоя будет доставлено."
+HEALTH_ALERT = "⚠️ Коллектор «{name}» молчит уже {minutes} мин — проверь логи (data/sentinel.log)."
+RSS_FEED_ALERT = "⚠️ RSS-фид «{title}»: {failures} неудач подряд — возможно, фид сломался."
+
 
 def categories_label(muted: list[str]) -> str:
     return CATEGORIES_ALL if not muted else "все, кроме: " + ", ".join(muted)

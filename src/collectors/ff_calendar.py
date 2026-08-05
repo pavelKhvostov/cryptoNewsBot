@@ -24,6 +24,7 @@ from src.config import Config
 from src.db import Database
 from src.delivery import templates
 from src.models import CalendarEvent, NewsItem, Score, iso_utc, parse_iso, utc_now_iso
+from src.ops.health import HealthMonitor
 
 log = logging.getLogger(__name__)
 
@@ -132,10 +133,17 @@ def due_stage(event: CalendarEvent, now: datetime) -> str | None:
 class FfCalendar:
     """Поллер фида (600с, в горячем окне 120с) + планировщик-таск раз в 30с."""
 
-    def __init__(self, config: Config, db: Database, source_id: int) -> None:
+    def __init__(
+        self,
+        config: Config,
+        db: Database,
+        source_id: int,
+        ops: HealthMonitor | None = None,
+    ) -> None:
         self._config = config
         self._db = db
         self._source_id = source_id
+        self._ops = ops
 
     async def run_poller(self) -> None:
         async with httpx.AsyncClient(timeout=REQUEST_TIMEOUT, follow_redirects=True) as client:
@@ -156,6 +164,8 @@ class FfCalendar:
                             event.actual,
                         )
                     log.debug("FF-календарь: %d high-событий в фиде", len(events))
+                    if self._ops is not None:
+                        self._ops.beat("FF-календарь")
                 except Exception as exc:  # падение фида не роняет процесс
                     log.warning("FF-календарь: %s", exc)
                 await asyncio.sleep(await self._poll_interval())

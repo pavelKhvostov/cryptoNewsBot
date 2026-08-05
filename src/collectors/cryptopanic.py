@@ -14,6 +14,7 @@ import httpx
 
 from src.config import Config
 from src.models import RawItem
+from src.ops.health import HealthMonitor
 
 log = logging.getLogger(__name__)
 
@@ -47,9 +48,15 @@ def post_to_raw(post: dict[str, Any]) -> RawItem | None:
 
 
 class CryptopanicPoller:
-    def __init__(self, config: Config, queue: "asyncio.Queue[RawItem]") -> None:
+    def __init__(
+        self,
+        config: Config,
+        queue: "asyncio.Queue[RawItem]",
+        ops: HealthMonitor | None = None,
+    ) -> None:
         self._config = config
         self._queue = queue
+        self._ops = ops
 
     async def run(self) -> None:
         if not self._config.cryptopanic_token:
@@ -75,6 +82,8 @@ class CryptopanicPoller:
                             raw = post_to_raw(post)
                             if raw is not None:
                                 await self._queue.put(raw)
+                        if self._ops is not None:
+                            self._ops.beat("CryptoPanic")
                 except Exception as exc:  # не-JSON, сеть и т.п.
                     log.warning("CryptoPanic: %s", exc)
                 if backoff_until_hour_end and datetime.now(timezone.utc).minute == 0:

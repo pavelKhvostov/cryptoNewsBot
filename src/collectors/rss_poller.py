@@ -12,7 +12,9 @@ import feedparser
 import httpx
 
 from src.config import Config, FeedConfig
+from src.delivery import templates
 from src.models import RawItem
+from src.ops.health import HealthMonitor
 
 log = logging.getLogger(__name__)
 
@@ -55,9 +57,15 @@ def entry_to_raw(entry: dict[str, Any], feed: FeedConfig) -> RawItem | None:
 
 
 class RssPoller:
-    def __init__(self, config: Config, queue: "asyncio.Queue[RawItem]") -> None:
+    def __init__(
+        self,
+        config: Config,
+        queue: "asyncio.Queue[RawItem]",
+        ops: HealthMonitor | None = None,
+    ) -> None:
         self._config = config
         self._queue = queue
+        self._ops = ops
         self._cache: dict[str, tuple[str | None, str | None]] = {}  # url -> (etag, last_modified)
         self._failures: dict[str, int] = {}
 
@@ -68,16 +76,25 @@ class RssPoller:
             follow_redirects=True,
         ) as client:
             while True:
+                any_success = False
                 for feed in self._config.rss_feeds:
                     try:
                         await self._poll_feed(client, feed)
                         self._failures[feed.url] = 0
+                        any_success = True
                     except Exception as exc:  # фид не должен ронять процесс
                         failures = self._failures.get(feed.url, 0) + 1
                         self._failures[feed.url] = failures
                         log.warning("RSS %s: %s (неудач подряд: %d)", feed.title, exc, failures)
                         if failures == ALERT_FAILURES_THRESHOLD:
                             log.error("RSS %s: %d неудач подряд", feed.title, failures)
+                            if self._ops is not None:
+                                await self._ops.alert(
+                                    templates.RSS_FEED_ALERT.format(title=feed.title, failures=failures),
+                                    key=f"rss-feed:{feed.url}",
+                                )
+                if any_success and self._ops is not None:
+                    self._ops.beat("RSS")
                 await asyncio.sleep(self._config.intervals.rss_seconds)
 
     async def _poll_feed(self, client: httpx.AsyncClient, feed: FeedConfig) -> None:
