@@ -44,11 +44,12 @@ def setup_logging() -> None:
 
 async def register_sources(db: Database, config: Config) -> SourceMap:
     mapping: SourceMap = {}
-    for channel in config.telegram_channels:
-        source_id = await db.upsert_source(
-            "telegram", str(channel.id), channel.title, channel.trust, channel.private
-        )
-        mapping[("telegram", str(channel.id))] = SourceInfo(source_id, channel.trust, channel.private)
+    if config.telegram_enabled:
+        for channel in config.telegram_channels:
+            source_id = await db.upsert_source(
+                "telegram", str(channel.id), channel.title, channel.trust, channel.private
+            )
+            mapping[("telegram", str(channel.id))] = SourceInfo(source_id, channel.trust, channel.private)
     for feed in config.rss_feeds:
         source_id = await db.upsert_source("rss", feed.url, feed.title)
         mapping[("rss", feed.url)] = SourceInfo(source_id, "news", False)
@@ -106,12 +107,17 @@ async def run() -> None:
         loop.add_signal_handler(sig, stop.set)
 
     tasks = [
-        asyncio.create_task(TgListener(config, queue).run(), name="tg_listener"),
         asyncio.create_task(RssPoller(config, queue).run(), name="rss_poller"),
         asyncio.create_task(pipeline_worker(queue, db, config, sources), name="pipeline"),
         asyncio.create_task(Sender(bot, db, config).run(), name="sender"),
         asyncio.create_task(dispatcher.start_polling(bot, handle_signals=False), name="bot"),
     ]
+    if config.telegram_enabled:
+        tasks.append(asyncio.create_task(TgListener(config, queue).run(), name="tg_listener"))
+    else:
+        log.warning(
+            "TG_API_ID/TG_API_HASH не заполнены — Telegram-каналы отключены, работаю только на RSS"
+        )
     stop_task = asyncio.create_task(stop.wait(), name="stop")
     log.info("CryptoNews Sentinel запущен")
     try:

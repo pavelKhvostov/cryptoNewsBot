@@ -33,6 +33,8 @@ class TgListener:
         self._seen_groups: OrderedDict[int, None] = OrderedDict()  # альбомы: только первое сообщение
 
     async def run(self) -> None:
+        if self._config.tg_api_id is None or self._config.tg_api_hash is None:
+            raise RuntimeError("TgListener запущен без TG_API_ID/TG_API_HASH")
         session_path = f"{SESSION_DIR}/{self._config.tg_session}"
         client = TelegramClient(session_path, self._config.tg_api_id, self._config.tg_api_hash)
         await client.connect()

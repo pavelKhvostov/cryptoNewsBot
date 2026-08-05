@@ -12,10 +12,10 @@ Telegram-бот: собирает крипто-новости (Telethon-кана
    pip install -r requirements.txt
    ```
 2. **Секреты**: `cp .env.example .env` и заполни:
-   - `BOT_TOKEN` — у @BotFather (`/newbot` или Revoke старого токена);
-   - `TG_API_ID`, `TG_API_HASH` — на my.telegram.org → API development tools;
-   - `OWNER_CHAT_ID` — свой числовой chat_id (спроси у @userinfobot).
-3. **Telethon-сессия** (одноразово, интерактивно — телефон → код → 2FA):
+   - `BOT_TOKEN` — у @BotFather (`/newbot` или Revoke старого токена) — обязателен;
+   - `OWNER_CHAT_ID` — свой числовой chat_id (спроси у @userinfobot);
+   - `TG_API_ID`, `TG_API_HASH` — на my.telegram.org → API development tools. **Опционально**: если оставить пустыми, бот работает только на RSS-фидах, без Telegram-каналов (шаги 3–4 тогда пропусти).
+3. **Telethon-сессия** (одноразово, интерактивно — телефон → код → 2FA; только если заполнены TG_API_ID/TG_API_HASH):
    ```bash
    python scripts/create_session.py
    ```

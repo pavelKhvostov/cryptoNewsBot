@@ -76,8 +76,8 @@ class LlmConfig:
 @dataclass(frozen=True)
 class Config:
     bot_token: str
-    tg_api_id: int
-    tg_api_hash: str
+    tg_api_id: int | None
+    tg_api_hash: str | None
     tg_session: str
     groq_api_key: str | None
     cryptopanic_token: str | None
@@ -89,29 +89,30 @@ class Config:
     dedup: DedupConfig
     llm: LlmConfig
 
+    @property
+    def telegram_enabled(self) -> bool:
+        """Заполнены ли TG_API_ID/TG_API_HASH; без них бот работает только на RSS."""
+        return self.tg_api_id is not None
+
     @classmethod
     def load(cls, env_path: str = ".env", yaml_path: str = "config.yaml") -> "Config":
         load_dotenv(env_path)
 
         bot_token = os.environ.get("BOT_TOKEN", "").strip()
+        if not bot_token:
+            raise ConfigError(
+                "В .env не заполнен BOT_TOKEN. Скопируй .env.example в .env "
+                "и впиши токен от @BotFather."
+            )
+
         api_id_raw = os.environ.get("TG_API_ID", "").strip()
         api_hash = os.environ.get("TG_API_HASH", "").strip()
-        missing = [
-            name
-            for name, value in (
-                ("BOT_TOKEN", bot_token),
-                ("TG_API_ID", api_id_raw),
-                ("TG_API_HASH", api_hash),
-            )
-            if not value
-        ]
-        if missing:
+        if bool(api_id_raw) != bool(api_hash):
             raise ConfigError(
-                f"В .env не заполнены обязательные переменные: {', '.join(missing)}. "
-                "Скопируй .env.example в .env и заполни (BOT_TOKEN — @BotFather, "
-                "TG_API_ID/TG_API_HASH — my.telegram.org)."
+                "TG_API_ID и TG_API_HASH заполняются парой (my.telegram.org) — "
+                "либо оба, либо оба пустые (тогда бот работает без Telegram-каналов, только RSS)."
             )
-        if not api_id_raw.isdigit():
+        if api_id_raw and not api_id_raw.isdigit():
             raise ConfigError("TG_API_ID должен быть числом (см. my.telegram.org).")
 
         owner_raw = os.environ.get("OWNER_CHAT_ID", "").strip()
@@ -128,8 +129,8 @@ class Config:
 
         return cls(
             bot_token=bot_token,
-            tg_api_id=int(api_id_raw),
-            tg_api_hash=api_hash,
+            tg_api_id=int(api_id_raw) if api_id_raw else None,
+            tg_api_hash=api_hash or None,
             tg_session=os.environ.get("TG_SESSION", "sentinel").strip() or "sentinel",
             groq_api_key=os.environ.get("GROQ_API_KEY", "").strip() or None,
             cryptopanic_token=os.environ.get("CRYPTOPANIC_TOKEN", "").strip() or None,
