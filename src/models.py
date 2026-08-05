@@ -77,6 +77,7 @@ class Score:
     sentiment: str
     coins: list[str] = field(default_factory=list)
     summary_ru: str = ""
+    detail_ru: str = ""  # подробный пересказ по-русски (Ф2, LLM); пусто = нет
     scored_by: str = "keywords"  # 'llm' | 'keywords'
     scored_at: str = ""
 

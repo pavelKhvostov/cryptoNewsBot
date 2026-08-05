@@ -21,7 +21,7 @@ from src.delivery.sender import Sender
 from src.models import RawItem
 from src.pipeline import dedup
 from src.pipeline.normalizer import normalize
-from src.pipeline.scorer import score_item
+from src.pipeline.scorer import Scorer
 
 log = logging.getLogger(__name__)
 
@@ -31,6 +31,7 @@ LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
 
 class SourceInfo(NamedTuple):
     id: int
+    title: str
     trust: str
     is_private: bool
 
@@ -49,15 +50,19 @@ async def register_sources(db: Database, config: Config) -> SourceMap:
             source_id = await db.upsert_source(
                 "telegram", str(channel.id), channel.title, channel.trust, channel.private
             )
-            mapping[("telegram", str(channel.id))] = SourceInfo(source_id, channel.trust, channel.private)
+            mapping[("telegram", str(channel.id))] = SourceInfo(
+                source_id, channel.title, channel.trust, channel.private
+            )
     for feed in config.rss_feeds:
         source_id = await db.upsert_source("rss", feed.url, feed.title)
-        mapping[("rss", feed.url)] = SourceInfo(source_id, "news", False)
+        mapping[("rss", feed.url)] = SourceInfo(source_id, feed.title, "news", False)
     return mapping
 
 
-async def process_raw_item(raw: RawItem, db: Database, config: Config, sources: SourceMap) -> None:
-    """Нормализация → вставка → дедуп → скоринг."""
+async def process_raw_item(
+    raw: RawItem, db: Database, config: Config, sources: SourceMap, scorer: Scorer
+) -> None:
+    """Нормализация → вставка → дедуп (хэш + fuzzy) → скоринг (LLM/keywords)."""
     info = sources.get((raw.source_type, raw.source_identifier))
     if info is None:
         log.warning("Неизвестный источник: %s %s", raw.source_type, raw.source_identifier)
@@ -67,18 +72,21 @@ async def process_raw_item(raw: RawItem, db: Database, config: Config, sources: 
     if item_id is None:
         return  # уже видели этот external_id — UNIQUE(source_id, external_id)
     item.id = item_id
-    if await dedup.check_duplicate(db, item, config.dedup.window_hours) is not None:
+    duplicate_of = await dedup.check_duplicate(
+        db, item, config.dedup.window_hours, fuzzy_threshold=config.dedup.fuzzy_threshold
+    )
+    if duplicate_of is not None:
         return  # дубликаты не скорятся и не доставляются
-    await db.save_score(score_item(item, info.trust))
+    await db.save_score(await scorer.score(item, info.title, info.trust))
 
 
 async def pipeline_worker(
-    queue: "asyncio.Queue[RawItem]", db: Database, config: Config, sources: SourceMap
+    queue: "asyncio.Queue[RawItem]", db: Database, config: Config, sources: SourceMap, scorer: Scorer
 ) -> None:
     while True:
         raw = await queue.get()
         try:
-            await process_raw_item(raw, db, config, sources)
+            await process_raw_item(raw, db, config, sources, scorer)
         except Exception:  # один битый элемент не роняет пайплайн
             log.exception("Ошибка пайплайна: %.80s", raw.title)
         finally:
@@ -93,6 +101,7 @@ async def run() -> None:
     db = Database()
     await db.connect(DB_PATH)
     sources = await register_sources(db, config)
+    scorer = Scorer(config)
     queue: "asyncio.Queue[RawItem]" = asyncio.Queue()
 
     bot = Bot(
@@ -108,7 +117,7 @@ async def run() -> None:
 
     tasks = [
         asyncio.create_task(RssPoller(config, queue).run(), name="rss_poller"),
-        asyncio.create_task(pipeline_worker(queue, db, config, sources), name="pipeline"),
+        asyncio.create_task(pipeline_worker(queue, db, config, sources, scorer), name="pipeline"),
         asyncio.create_task(Sender(bot, db, config).run(), name="sender"),
         asyncio.create_task(dispatcher.start_polling(bot, handle_signals=False), name="bot"),
     ]

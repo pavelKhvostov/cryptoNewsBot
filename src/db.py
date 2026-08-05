@@ -101,7 +101,11 @@ CREATE TABLE calendar_events (
 );
 """
 
-_MIGRATIONS: list[str] = [_SCHEMA_V1]
+_SCHEMA_V2 = """
+ALTER TABLE scores ADD COLUMN detail_ru TEXT NOT NULL DEFAULT '';
+"""
+
+_MIGRATIONS: list[str] = [_SCHEMA_V1, _SCHEMA_V2]
 
 
 def _cutoff_iso(window_hours: int) -> str:
@@ -297,8 +301,8 @@ class Database:
         await self.conn.execute(
             """
             INSERT OR REPLACE INTO scores
-              (news_item_id, impact, category, sentiment, coins, summary_ru, scored_by, scored_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+              (news_item_id, impact, category, sentiment, coins, summary_ru, detail_ru, scored_by, scored_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 score.news_item_id,
@@ -307,6 +311,7 @@ class Database:
                 score.sentiment,
                 json.dumps(score.coins, ensure_ascii=False),
                 score.summary_ru,
+                score.detail_ru,
                 score.scored_by,
                 score.scored_at,
             ),
@@ -319,7 +324,7 @@ class Database:
     async def get_scored_items(self) -> list[DeliveryCandidate]:
         cursor = await self.conn.execute(
             """
-            SELECT n.*, s.impact, s.category, s.sentiment, s.coins, s.summary_ru,
+            SELECT n.*, s.impact, s.category, s.sentiment, s.coins, s.summary_ru, s.detail_ru,
                    s.scored_by, s.scored_at, src.title AS source_title, src.is_private AS source_is_private
             FROM news_items n
             JOIN scores s ON s.news_item_id = n.id
@@ -338,6 +343,7 @@ class Database:
                 sentiment=row["sentiment"],
                 coins=json.loads(row["coins"]),
                 summary_ru=row["summary_ru"],
+                detail_ru=row["detail_ru"],
                 scored_by=row["scored_by"],
                 scored_at=row["scored_at"],
             )

@@ -51,6 +51,57 @@ async def test_different_titles_are_both_originals(db: Database) -> None:
         assert stored.duplicate_of is None
 
 
+def test_fuzzy_similar_titles_detected() -> None:
+    assert dedup.is_fuzzy_duplicate(
+        "Binance halts withdrawals amid outage",
+        "Binance halts withdrawals amid major outage!",
+        85,
+    )
+
+
+def test_fuzzy_different_titles_not_detected() -> None:
+    assert not dedup.is_fuzzy_duplicate(
+        "SEC approves Bitcoin ETF",
+        "Ethereum upgrade goes live on mainnet",
+        85,
+    )
+
+
+def test_fuzzy_requires_shared_anchor_token() -> None:
+    # ни одного общего токена длиной ≥4 — сравнение пропускается
+    assert not dedup.is_fuzzy_duplicate(
+        "Coinbase lists new token",
+        "Kraken deploys new stack",
+        50,
+    )
+
+
+async def test_fuzzy_duplicate_marked_in_db(db: Database) -> None:
+    source_id = await db.upsert_source("rss", "https://example.com/rss", "Feed")
+
+    first = normalize(make_raw("Binance halts withdrawals amid outage", "1"), source_id)
+    first.id = await db.insert_news_item(first)
+    assert await dedup.check_duplicate(db, first, 24, fuzzy_threshold=85) is None
+
+    second = normalize(make_raw("Binance halts withdrawals amid major outage", "2"), source_id)
+    second.id = await db.insert_news_item(second)
+    assert await dedup.check_duplicate(db, second, 24, fuzzy_threshold=85) == first.id
+
+    stored = await db.get_news_item(second.id)
+    assert stored is not None
+    assert stored.status == "duplicate"
+    assert stored.duplicate_of == first.id
+
+
+async def test_fuzzy_disabled_in_phase1_mode(db: Database) -> None:
+    source_id = await db.upsert_source("rss", "https://example.com/rss", "Feed")
+    first = normalize(make_raw("Binance halts withdrawals amid outage", "1"), source_id)
+    first.id = await db.insert_news_item(first)
+    second = normalize(make_raw("Binance halts withdrawals amid major outage", "2"), source_id)
+    second.id = await db.insert_news_item(second)
+    assert await dedup.check_duplicate(db, second, 24, fuzzy_threshold=None) is None
+
+
 async def test_duplicate_links_to_first_original(db: Database) -> None:
     source_id = await db.upsert_source("rss", "https://example.com/rss", "Feed")
     items = []

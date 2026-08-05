@@ -68,6 +68,7 @@ def format_uptime(seconds: float) -> str:
 def format_news(
     *,
     summary_ru: str,
+    detail_ru: str = "",
     impact: int,
     category: str,
     sentiment: str,
@@ -78,7 +79,11 @@ def format_news(
     is_private: bool,
     urgent_impact: int,
 ) -> str:
-    """Сообщение подписчику (HTML parse_mode) по формату SPECIFICATION §9.2."""
+    """Сообщение подписчику (HTML parse_mode): формат §9.2 + разворачиваемый пересказ.
+
+    summary_ru не усекается; при нехватке места до лимита Telegram (4096)
+    усекается только detail_ru.
+    """
     prefix = "🚨 " if impact >= urgent_impact else ""
     emoji = CATEGORY_EMOJI.get(category, CATEGORY_EMOJI["other"])
     head = f"{prefix}{emoji} <b>{html.escape(summary_ru)}</b>"
@@ -94,7 +99,19 @@ def format_news(
     else:
         source = html.escape(source_title)
 
-    text = f"{head}\n\n{meta}\n{time_msk} · {source}"
+    tail = f"{meta}\n{time_msk} · {source}"
+
+    detail = detail_ru.strip()
+    if detail and detail != summary_ru.strip():
+        # бюджет на цитату: лимит минус остальной текст, теги и переносы
+        budget = TG_MESSAGE_LIMIT - len(head) - len(tail) - len("<blockquote expandable></blockquote>") - 4
+        escaped = html.escape(detail)
+        if len(escaped) > budget:
+            escaped = escaped[: max(budget - 1, 0)] + "…"
+        if budget > 50:
+            return f"{head}\n\n<blockquote expandable>{escaped}</blockquote>\n{tail}"
+
+    text = f"{head}\n\n{tail}"
     if len(text) > TG_MESSAGE_LIMIT:
         text = text[: TG_MESSAGE_LIMIT - 1] + "…"
     return text

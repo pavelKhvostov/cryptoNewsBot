@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
+from aiogram.types import LinkPreviewOptions
 
 from src.config import Config
 from src.db import Database
@@ -116,6 +117,7 @@ class Sender:
         time_msk = parse_iso(candidate.item.published_at).astimezone(MSK).strftime("%H:%M")
         text = templates.format_news(
             summary_ru=candidate.score.summary_ru,
+            detail_ru=candidate.score.detail_ru,
             impact=candidate.score.impact,
             category=candidate.score.category,
             sentiment=candidate.score.sentiment,
@@ -126,9 +128,18 @@ class Sender:
             is_private=candidate.source_is_private,
             urgent_impact=self._config.scoring.urgent_impact,
         )
+        # превью ссылки подтягивает картинку статьи; для приватных источников — без превью
+        if candidate.item.url and not candidate.source_is_private:
+            preview = LinkPreviewOptions(
+                is_disabled=False, url=candidate.item.url, prefer_large_media=True
+            )
+        else:
+            preview = LinkPreviewOptions(is_disabled=True)
         for attempt in range(2):
             try:
-                message = await self._bot.send_message(subscriber.chat_id, text)
+                message = await self._bot.send_message(
+                    subscriber.chat_id, text, link_preview_options=preview
+                )
                 return message.message_id
             except TelegramRetryAfter as exc:
                 if attempt == 1:
