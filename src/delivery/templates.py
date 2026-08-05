@@ -2,6 +2,11 @@
 from __future__ import annotations
 
 import html
+from zoneinfo import ZoneInfo
+
+from src.models import CalendarEvent, parse_iso
+
+_MSK = ZoneInfo("Europe/Moscow")
 
 CATEGORY_EMOJI: dict[str, str] = {
     "macro": "🏦",
@@ -18,14 +23,36 @@ PRIVATE_SOURCE = "по данным закрытого канала"
 TG_MESSAGE_LIMIT = 4096
 CATEGORIES_ALL = "все"
 
+CATEGORY_LABEL: dict[str, str] = {
+    "macro": "Макро",
+    "regulation": "Регуляция",
+    "hack": "Взломы",
+    "whale": "Киты",
+    "listing": "Листинги",
+    "etf_institutional": "ETF/институционалы",
+    "market": "Рынок",
+    "other": "Прочее",
+}
+
 HELP = (
     "Команды:\n"
     "/start — включить рассылку\n"
     "/stop — остановить рассылку\n"
     "/status — статистика за 24 часа\n"
     "/threshold N — порог важности от 1 до 10, например /threshold 7\n"
+    "/categories — включить/замьютить категории\n"
+    "/quiet 23-08 — тихие часы по МСК (🚨 приходят всегда), /quiet off — сброс\n"
     "/help — эта справка"
 )
+
+CATEGORIES_PROMPT = "Категории новостей: ✅ — включена, 🔇 — замьючена. Жми, чтобы переключить."
+QUIET_SET = "Тихие часы: {start}:00–{end}:00 МСК. Срочные 🚨 приходят всегда."
+QUIET_OFF = "Тихие часы выключены."
+QUIET_INVALID = "Формат: /quiet 23-08 (часы по МСК) или /quiet off."
+OWNER_ONLY = "Команда доступна только владельцу."
+SOURCE_NOT_FOUND = "Источник с таким id не найден. Список: /sources"
+SOURCE_MUTED = "Источник #{id} выключен. Включить: /unmute_source {id}"
+SOURCE_UNMUTED = "Источник #{id} включён."
 
 WELCOME = (
     "Привет! Я CryptoNews Sentinel — присылаю только рыночно значимые крипто-новости "
@@ -52,6 +79,41 @@ UNKNOWN = "Не понял. /help — список команд."
 
 def categories_label(muted: list[str]) -> str:
     return CATEGORIES_ALL if not muted else "все, кроме: " + ", ".join(muted)
+
+
+def calendar_announce(event: CalendarEvent, minutes: int) -> str:
+    """Анонс макро-события за 60/5 минут (идёт в summary_ru календарного сообщения)."""
+    time_msk = parse_iso(event.event_time).astimezone(_MSK).strftime("%H:%M")
+    text = f"⏰ {event.title} ({event.country}) — через {minutes} мин, в {time_msk} МСК."
+    parts = []
+    if event.forecast:
+        parts.append(f"прогноз {event.forecast}")
+    if event.previous:
+        parts.append(f"пред. {event.previous}")
+    if parts:
+        text += " " + ", ".join(parts).capitalize() + "."
+    return text
+
+
+def calendar_result(event: CalendarEvent, verdict: str | None) -> str:
+    """«Факт vs прогноз» после публикации значения."""
+    text = f"📊 {event.title} ({event.country}): факт {event.actual}"
+    if event.forecast:
+        text += f" vs прогноз {event.forecast}"
+    if verdict:
+        text += f" — {verdict}"
+    text += "."
+    return text
+
+
+def sources_list(rows: list[tuple[int, str, str, bool, int]]) -> str:
+    """Ответ владельцу на /sources."""
+    lines = ["Источники (за 24ч собрано):"]
+    for source_id, type_, title, enabled, count in rows:
+        mark = "✅" if enabled else "🚫"
+        lines.append(f"{mark} #{source_id} [{type_}] {title} — {count}")
+    lines.append("\nВыключить/включить: /mute_source id, /unmute_source id")
+    return "\n".join(lines)
 
 
 def format_uptime(seconds: float) -> str:

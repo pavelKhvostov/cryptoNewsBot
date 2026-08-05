@@ -10,7 +10,15 @@ from pathlib import Path
 
 import aiosqlite
 
-from src.models import DeliveryCandidate, NewsItem, Score, Subscriber, iso_utc, utc_now_iso
+from src.models import (
+    CalendarEvent,
+    DeliveryCandidate,
+    NewsItem,
+    Score,
+    Subscriber,
+    iso_utc,
+    utc_now_iso,
+)
 
 log = logging.getLogger(__name__)
 
@@ -403,6 +411,21 @@ class Database:
         await self.conn.commit()
         return cursor.rowcount > 0
 
+    async def set_muted_categories(self, chat_id: int, muted: list[str]) -> bool:
+        cursor = await self.conn.execute(
+            "UPDATE subscribers SET muted_categories = ? WHERE chat_id = ?",
+            (json.dumps(muted, ensure_ascii=False), chat_id),
+        )
+        await self.conn.commit()
+        return cursor.rowcount > 0
+
+    async def set_quiet_hours(self, chat_id: int, quiet_hours: str | None) -> bool:
+        cursor = await self.conn.execute(
+            "UPDATE subscribers SET quiet_hours = ? WHERE chat_id = ?", (quiet_hours, chat_id)
+        )
+        await self.conn.commit()
+        return cursor.rowcount > 0
+
     # --- deliveries ---
 
     async def record_delivery(self, news_item_id: int, chat_id: int, tg_message_id: int | None) -> None:
@@ -428,6 +451,95 @@ class Database:
         )
         row = await cursor.fetchone()
         return int(row[0])
+
+    # --- sources: управление владельцем ---
+
+    async def source_enabled(self, source_id: int) -> bool:
+        cursor = await self.conn.execute("SELECT enabled FROM sources WHERE id = ?", (source_id,))
+        row = await cursor.fetchone()
+        return bool(row["enabled"]) if row else False
+
+    async def set_source_enabled(self, source_id: int, enabled: bool) -> bool:
+        cursor = await self.conn.execute(
+            "UPDATE sources SET enabled = ? WHERE id = ?", (int(enabled), source_id)
+        )
+        await self.conn.commit()
+        return cursor.rowcount > 0
+
+    async def list_sources_with_counts(self) -> list[tuple[int, str, str, bool, int]]:
+        """(id, type, title, enabled, собрано за 24ч) по всем источникам."""
+        cursor = await self.conn.execute(
+            """
+            SELECT s.id, s.type, s.title, s.enabled,
+                   (SELECT COUNT(*) FROM news_items n
+                    WHERE n.source_id = s.id AND n.collected_at >= ?) AS cnt
+            FROM sources s ORDER BY s.id
+            """,
+            (_cutoff_iso(24),),
+        )
+        rows = await cursor.fetchall()
+        return [(r["id"], r["type"], r["title"], bool(r["enabled"]), r["cnt"]) for r in rows]
+
+    # --- calendar_events (Ф3) ---
+
+    async def upsert_calendar_event(
+        self,
+        external_key: str,
+        title: str,
+        country: str,
+        impact: str,
+        event_time: str,
+        forecast: str | None,
+        previous: str | None,
+        actual: str | None,
+    ) -> None:
+        """Флаги анонсов при повторном апсерте не сбрасываются; actual не затирается пустым."""
+        await self.conn.execute(
+            """
+            INSERT INTO calendar_events
+              (external_key, title, country, impact, event_time, forecast, previous, actual)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(external_key) DO UPDATE SET
+              event_time = excluded.event_time,
+              forecast = excluded.forecast,
+              previous = excluded.previous,
+              actual = COALESCE(excluded.actual, calendar_events.actual)
+            """,
+            (external_key, title, country, impact, event_time, forecast, previous, actual),
+        )
+        await self.conn.commit()
+
+    async def calendar_pending(self) -> list[CalendarEvent]:
+        """События, по которым ещё не отправлен результат."""
+        cursor = await self.conn.execute(
+            "SELECT * FROM calendar_events WHERE result_sent = 0 ORDER BY event_time"
+        )
+        rows = await cursor.fetchall()
+        return [
+            CalendarEvent(
+                id=r["id"],
+                external_key=r["external_key"],
+                title=r["title"],
+                country=r["country"],
+                impact=r["impact"],
+                event_time=r["event_time"],
+                forecast=r["forecast"],
+                previous=r["previous"],
+                actual=r["actual"],
+                announced_60=bool(r["announced_60"]),
+                announced_5=bool(r["announced_5"]),
+                result_sent=bool(r["result_sent"]),
+            )
+            for r in rows
+        ]
+
+    async def set_calendar_flag(self, event_id: int, flag: str) -> None:
+        if flag not in ("announced_60", "announced_5", "result_sent"):
+            raise ValueError(f"Неизвестный флаг календаря: {flag}")
+        await self.conn.execute(
+            f"UPDATE calendar_events SET {flag} = 1 WHERE id = ?", (event_id,)  # noqa: S608 — flag из белого списка
+        )
+        await self.conn.commit()
 
     # --- статистика для /status ---
 

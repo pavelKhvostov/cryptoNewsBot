@@ -12,6 +12,9 @@ from aiogram import Bot
 from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 
+from src.collectors.cryptopanic import SOURCE_IDENTIFIER as CRYPTOPANIC_ID
+from src.collectors.cryptopanic import CryptopanicPoller
+from src.collectors.ff_calendar import FfCalendar
 from src.collectors.rss_poller import RssPoller
 from src.collectors.tg_listener import TgListener
 from src.config import Config, ConfigError
@@ -56,6 +59,9 @@ async def register_sources(db: Database, config: Config) -> SourceMap:
     for feed in config.rss_feeds:
         source_id = await db.upsert_source("rss", feed.url, feed.title)
         mapping[("rss", feed.url)] = SourceInfo(source_id, feed.title, "news", False)
+    if config.cryptopanic_token:
+        source_id = await db.upsert_source("cryptopanic", CRYPTOPANIC_ID, "CryptoPanic")
+        mapping[("cryptopanic", CRYPTOPANIC_ID)] = SourceInfo(source_id, "CryptoPanic", "news", False)
     return mapping
 
 
@@ -67,6 +73,8 @@ async def process_raw_item(
     if info is None:
         log.warning("Неизвестный источник: %s %s", raw.source_type, raw.source_identifier)
         return
+    if not await db.source_enabled(info.id):
+        return  # источник выключен владельцем (/mute_source)
     item = normalize(raw, info.id)
     item_id = await db.insert_news_item(item)
     if item_id is None:
@@ -115,11 +123,16 @@ async def run() -> None:
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
 
+    ff_source_id = await db.upsert_source("ff_calendar", "ff", "ForexFactory")
+    calendar = FfCalendar(config, db, ff_source_id)
+
     tasks = [
         asyncio.create_task(RssPoller(config, queue).run(), name="rss_poller"),
         asyncio.create_task(pipeline_worker(queue, db, config, sources, scorer), name="pipeline"),
         asyncio.create_task(Sender(bot, db, config).run(), name="sender"),
         asyncio.create_task(dispatcher.start_polling(bot, handle_signals=False), name="bot"),
+        asyncio.create_task(calendar.run_poller(), name="ff_poller"),
+        asyncio.create_task(calendar.run_scheduler(), name="ff_scheduler"),
     ]
     if config.telegram_enabled:
         tasks.append(asyncio.create_task(TgListener(config, queue).run(), name="tg_listener"))
@@ -127,6 +140,10 @@ async def run() -> None:
         log.warning(
             "TG_API_ID/TG_API_HASH не заполнены — Telegram-каналы отключены, работаю только на RSS"
         )
+    if config.cryptopanic_token:
+        tasks.append(asyncio.create_task(CryptopanicPoller(config, queue).run(), name="cryptopanic"))
+    else:
+        log.info("CRYPTOPANIC_TOKEN не задан — коллектор CryptoPanic выключен")
     stop_task = asyncio.create_task(stop.wait(), name="stop")
     log.info("CryptoNews Sentinel запущен")
     try:

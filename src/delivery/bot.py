@@ -1,15 +1,33 @@
-"""M8 — команды aiogram-бота (/start /stop /status /threshold /help)."""
+"""M8 — команды aiogram-бота: /start /stop /status /threshold /categories /quiet /help
+и команды владельца /sources /mute_source /unmute_source."""
 from __future__ import annotations
 
+import re
 import time
 
-from aiogram import Dispatcher, Router
+from aiogram import Dispatcher, F, Router
 from aiogram.filters import Command, CommandObject, CommandStart
-from aiogram.types import Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from src.config import Config
 from src.db import Database
 from src.delivery import templates
+from src.models import CATEGORIES
+
+_QUIET_ARG = re.compile(r"^(\d{1,2})-(\d{1,2})$")
+
+
+def categories_keyboard(muted: list[str]) -> InlineKeyboardMarkup:
+    """8 категорий с toggle mute, по две в ряд: ✅ включена / 🔇 замьючена."""
+    buttons = [
+        InlineKeyboardButton(
+            text=f"{'🔇' if category in muted else '✅'} {templates.CATEGORY_LABEL[category]}",
+            callback_data=f"cat:{category}",
+        )
+        for category in CATEGORIES
+    ]
+    rows = [buttons[i : i + 2] for i in range(0, len(buttons), 2)]
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def create_dispatcher(db: Database, config: Config, started_at: float) -> Dispatcher:
@@ -71,9 +89,92 @@ def create_dispatcher(db: Database, config: Config, started_at: float) -> Dispat
             return
         await message.answer(templates.THRESHOLD_SET.format(threshold=int(argument)))
 
+    @router.message(Command("categories"))
+    async def cmd_categories(message: Message) -> None:
+        subscriber = await db.get_subscriber(message.chat.id)
+        if subscriber is None:
+            await message.answer(templates.NOT_SUBSCRIBED)
+            return
+        await message.answer(
+            templates.CATEGORIES_PROMPT,
+            reply_markup=categories_keyboard(subscriber.muted_categories),
+        )
+
+    @router.callback_query(F.data.startswith("cat:"))
+    async def on_category_toggle(callback: CallbackQuery) -> None:
+        if callback.message is None or callback.data is None:
+            return
+        subscriber = await db.get_subscriber(callback.message.chat.id)
+        if subscriber is None:
+            await callback.answer(templates.NOT_SUBSCRIBED)
+            return
+        category = callback.data.removeprefix("cat:")
+        if category not in CATEGORIES:
+            await callback.answer()
+            return
+        muted = list(subscriber.muted_categories)
+        if category in muted:
+            muted.remove(category)
+        else:
+            muted.append(category)
+        await db.set_muted_categories(callback.message.chat.id, muted)
+        await callback.message.edit_reply_markup(reply_markup=categories_keyboard(muted))
+        await callback.answer()
+
+    @router.message(Command("quiet"))
+    async def cmd_quiet(message: Message, command: CommandObject) -> None:
+        subscriber = await db.get_subscriber(message.chat.id)
+        if subscriber is None:
+            await message.answer(templates.NOT_SUBSCRIBED)
+            return
+        argument = (command.args or "").strip().lower()
+        if argument == "off":
+            await db.set_quiet_hours(message.chat.id, None)
+            await message.answer(templates.QUIET_OFF)
+            return
+        match = _QUIET_ARG.match(argument)
+        if not match:
+            await message.answer(templates.QUIET_INVALID)
+            return
+        start, end = int(match.group(1)), int(match.group(2))
+        if not (0 <= start <= 23 and 0 <= end <= 23) or start == end:
+            await message.answer(templates.QUIET_INVALID)
+            return
+        await db.set_quiet_hours(message.chat.id, f"{start:02d}-{end:02d}")
+        await message.answer(templates.QUIET_SET.format(start=f"{start:02d}", end=f"{end:02d}"))
+
     @router.message(Command("help"))
     async def cmd_help(message: Message) -> None:
         await message.answer(templates.HELP)
+
+    async def _require_owner(message: Message) -> bool:
+        subscriber = await db.get_subscriber(message.chat.id)
+        if subscriber is None or not subscriber.is_owner:
+            await message.answer(templates.OWNER_ONLY)
+            return False
+        return True
+
+    @router.message(Command("sources"))
+    async def cmd_sources(message: Message) -> None:
+        if not await _require_owner(message):
+            return
+        await message.answer(templates.sources_list(await db.list_sources_with_counts()))
+
+    @router.message(Command("mute_source", "unmute_source"))
+    async def cmd_toggle_source(message: Message, command: CommandObject) -> None:
+        if not await _require_owner(message):
+            return
+        argument = (command.args or "").strip()
+        if not argument.isdigit():
+            await message.answer(templates.SOURCE_NOT_FOUND)
+            return
+        source_id = int(argument)
+        enable = command.command == "unmute_source"
+        if not await db.set_source_enabled(source_id, enable):
+            await message.answer(templates.SOURCE_NOT_FOUND)
+            return
+        template = templates.SOURCE_UNMUTED if enable else templates.SOURCE_MUTED
+        await message.answer(template.format(id=source_id))
 
     @router.message()
     async def unknown(message: Message) -> None:

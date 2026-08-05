@@ -106,3 +106,21 @@ class DeliveryCandidate:
     score: Score
     source_title: str
     source_is_private: bool
+
+
+@dataclass
+class CalendarEvent:
+    """Строка таблицы calendar_events (Ф3, ForexFactory)."""
+
+    external_key: str
+    title: str
+    country: str
+    impact: str  # 'high' | 'medium' | 'low'
+    event_time: str  # ISO UTC
+    forecast: str | None = None
+    previous: str | None = None
+    actual: str | None = None
+    announced_60: bool = False
+    announced_5: bool = False
+    result_sent: bool = False
+    id: int | None = None

@@ -62,6 +62,28 @@ async def test_save_score_marks_item_scored(db: Database) -> None:
     assert candidates[0].source_title == "Feed"
 
 
+async def test_muted_categories_and_quiet_hours_roundtrip(db: Database) -> None:
+    await db.upsert_subscriber(1, None, None, is_owner=False, default_min_impact=6)
+    await db.set_muted_categories(1, ["whale", "other"])
+    await db.set_quiet_hours(1, "23-08")
+    subscriber = await db.get_subscriber(1)
+    assert subscriber is not None
+    assert subscriber.muted_categories == ["whale", "other"]
+    assert subscriber.quiet_hours == "23-08"
+    await db.set_quiet_hours(1, None)
+    subscriber = await db.get_subscriber(1)
+    assert subscriber is not None and subscriber.quiet_hours is None
+
+
+async def test_source_enable_toggle(db: Database) -> None:
+    source_id = await db.upsert_source("rss", "https://example.com/rss", "Feed")
+    assert await db.source_enabled(source_id)
+    assert await db.set_source_enabled(source_id, False)
+    assert not await db.source_enabled(source_id)
+    rows = await db.list_sources_with_counts()
+    assert rows[0][0] == source_id and rows[0][3] is False
+
+
 async def test_delivery_recorded_once(db: Database) -> None:
     source_id = await db.upsert_source("rss", "https://example.com/rss", "Feed")
     await db.upsert_subscriber(1, None, None, is_owner=False, default_min_impact=6)
