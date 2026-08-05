@@ -40,6 +40,7 @@ HELP = (
     "/stop — остановить рассылку\n"
     "/status — статистика за 24 часа\n"
     "/threshold N — порог важности от 1 до 10, например /threshold 7\n"
+    "/digest — топ новостей за последние сутки\n"
     "/categories — включить/замьютить категории\n"
     "/quiet 23-08 — тихие часы по МСК (🚨 приходят всегда), /quiet off — сброс\n"
     "/help — эта справка"
@@ -76,6 +77,15 @@ NOT_SUBSCRIBED = "Ты ещё не подписан. Жми /start."
 
 UNKNOWN = "Не понял. /help — список команд."
 
+BUTTON_DIGEST = "📰 Новости за сутки"
+BUTTON_STATUS = "📊 Статус"
+DIGEST_HEADER = "📰 Топ новостей за 24 часа (impact ≥ {threshold}):"
+DIGEST_EMPTY = (
+    "За последние сутки нет новостей с impact ≥ {threshold}. "
+    "Снизить порог: /threshold N."
+)
+DIGEST_LIMIT = 15
+
 STARTUP_ALERT = "🤖 Бот запущен. Пропущенное за время простоя будет доставлено."
 HEALTH_ALERT = "⚠️ Коллектор «{name}» молчит уже {minutes} мин — проверь логи (data/sentinel.log)."
 RSS_FEED_ALERT = "⚠️ RSS-фид «{title}»: {failures} неудач подряд — возможно, фид сломался."
@@ -83,6 +93,41 @@ RSS_FEED_ALERT = "⚠️ RSS-фид «{title}»: {failures} неудач под�
 
 def categories_label(muted: list[str]) -> str:
     return CATEGORIES_ALL if not muted else "все, кроме: " + ", ".join(muted)
+
+
+def digest_line(
+    *,
+    impact: int,
+    category: str,
+    time_msk: str,
+    summary_ru: str,
+    url: str | None,
+    is_private: bool,
+) -> str:
+    """Одна строка дайджеста: эмодзи, impact, время, кликабельный заголовок."""
+    emoji = CATEGORY_EMOJI.get(category, CATEGORY_EMOJI["other"])
+    label = summary_ru if len(summary_ru) <= 90 else summary_ru[:89] + "…"
+    escaped = html.escape(label)
+    if is_private:
+        text = f"{escaped} ({PRIVATE_SOURCE})"
+    elif url:
+        text = f'<a href="{html.escape(url, quote=True)}">{escaped}</a>'
+    else:
+        text = escaped
+    return f"{emoji} <b>{impact}</b>/10 · {time_msk} · {text}"
+
+
+def digest(lines: list[str], threshold: int) -> str:
+    """Собрать дайджест из готовых строк, не превышая лимит Telegram."""
+    if not lines:
+        return DIGEST_EMPTY.format(threshold=threshold)
+    selected = list(lines[:DIGEST_LIMIT])
+    while selected:
+        text = DIGEST_HEADER.format(threshold=threshold) + "\n\n" + "\n".join(selected)
+        if len(text) <= TG_MESSAGE_LIMIT:
+            return text
+        selected.pop()
+    return DIGEST_EMPTY.format(threshold=threshold)
 
 
 def calendar_announce(event: CalendarEvent, minutes: int) -> str:

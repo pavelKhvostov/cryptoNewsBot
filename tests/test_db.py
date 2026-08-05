@@ -84,6 +84,30 @@ async def test_source_enable_toggle(db: Database) -> None:
     assert rows[0][0] == source_id and rows[0][3] is False
 
 
+async def test_digest_24h_orders_by_impact_and_skips_duplicates(db: Database) -> None:
+    source_id = await db.upsert_source("rss", "https://example.com/rss", "Feed")
+    impacts = {"low": 4, "mid": 7, "top": 9}
+    ids = {}
+    for name, impact in impacts.items():
+        item = normalize(make_raw(f"News {name}", name), source_id)
+        item.id = await db.insert_news_item(item)
+        ids[name] = item.id
+        await db.save_score(
+            Score(
+                news_item_id=item.id, impact=impact, category="market", sentiment="neutral",
+                coins=[], summary_ru=f"News {name}", scored_by="keywords", scored_at=utc_now_iso(),
+            )
+        )
+    # дубликат не должен попасть в дайджест
+    dup = normalize(make_raw("News top!!!", "dup"), source_id)
+    dup.id = await db.insert_news_item(dup)
+    await db.mark_duplicate(dup.id, ids["top"])
+
+    candidates = await db.digest_24h()
+    assert [c.score.impact for c in candidates] == [9, 7, 4]
+    assert all(c.item.duplicate_of is None for c in candidates)
+
+
 async def test_delivery_recorded_once(db: Database) -> None:
     source_id = await db.upsert_source("rss", "https://example.com/rss", "Feed")
     await db.upsert_subscriber(1, None, None, is_owner=False, default_min_impact=6)

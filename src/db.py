@@ -137,6 +137,26 @@ def _row_to_news_item(row: aiosqlite.Row) -> NewsItem:
     )
 
 
+def _row_to_candidate(row: aiosqlite.Row) -> DeliveryCandidate:
+    score = Score(
+        news_item_id=row["id"],
+        impact=row["impact"],
+        category=row["category"],
+        sentiment=row["sentiment"],
+        coins=json.loads(row["coins"]),
+        summary_ru=row["summary_ru"],
+        detail_ru=row["detail_ru"],
+        scored_by=row["scored_by"],
+        scored_at=row["scored_at"],
+    )
+    return DeliveryCandidate(
+        item=_row_to_news_item(row),
+        score=score,
+        source_title=row["source_title"],
+        source_is_private=bool(row["source_is_private"]),
+    )
+
+
 def _row_to_subscriber(row: aiosqlite.Row) -> Subscriber:
     return Subscriber(
         chat_id=row["chat_id"],
@@ -342,28 +362,25 @@ class Database:
             """
         )
         rows = await cursor.fetchall()
-        result: list[DeliveryCandidate] = []
-        for row in rows:
-            score = Score(
-                news_item_id=row["id"],
-                impact=row["impact"],
-                category=row["category"],
-                sentiment=row["sentiment"],
-                coins=json.loads(row["coins"]),
-                summary_ru=row["summary_ru"],
-                detail_ru=row["detail_ru"],
-                scored_by=row["scored_by"],
-                scored_at=row["scored_at"],
-            )
-            result.append(
-                DeliveryCandidate(
-                    item=_row_to_news_item(row),
-                    score=score,
-                    source_title=row["source_title"],
-                    source_is_private=bool(row["source_is_private"]),
-                )
-            )
-        return result
+        return [_row_to_candidate(row) for row in rows]
+
+    async def digest_24h(self, limit: int = 100) -> list[DeliveryCandidate]:
+        """Оригиналы за 24 часа со скорами, самые важные и свежие сверху — для /digest."""
+        cursor = await self.conn.execute(
+            """
+            SELECT n.*, s.impact, s.category, s.sentiment, s.coins, s.summary_ru, s.detail_ru,
+                   s.scored_by, s.scored_at, src.title AS source_title, src.is_private AS source_is_private
+            FROM news_items n
+            JOIN scores s ON s.news_item_id = n.id
+            JOIN sources src ON src.id = n.source_id
+            WHERE n.collected_at >= ? AND n.duplicate_of IS NULL
+            ORDER BY s.impact DESC, n.id DESC
+            LIMIT ?
+            """,
+            (_cutoff_iso(24), limit),
+        )
+        rows = await cursor.fetchall()
+        return [_row_to_candidate(row) for row in rows]
 
     # --- subscribers ---
 

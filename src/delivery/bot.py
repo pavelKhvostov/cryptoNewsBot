@@ -5,16 +5,32 @@ from __future__ import annotations
 import re
 import time
 
+from zoneinfo import ZoneInfo
+
 from aiogram import Dispatcher, F, Router
 from aiogram.filters import Command, CommandObject, CommandStart
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    Message,
+    ReplyKeyboardMarkup,
+)
 
 from src.config import Config
 from src.db import Database
 from src.delivery import templates
-from src.models import CATEGORIES
+from src.models import CATEGORIES, parse_iso
 
 _QUIET_ARG = re.compile(r"^(\d{1,2})-(\d{1,2})$")
+_MSK = ZoneInfo("Europe/Moscow")
+
+MAIN_KEYBOARD = ReplyKeyboardMarkup(
+    keyboard=[[KeyboardButton(text=templates.BUTTON_DIGEST), KeyboardButton(text=templates.BUTTON_STATUS)]],
+    resize_keyboard=True,
+    is_persistent=True,
+)
 
 
 def categories_keyboard(muted: list[str]) -> InlineKeyboardMarkup:
@@ -51,7 +67,8 @@ def create_dispatcher(db: Database, config: Config, started_at: float) -> Dispat
             templates.WELCOME.format(
                 threshold=subscriber.min_impact,
                 categories=templates.categories_label(subscriber.muted_categories),
-            )
+            ),
+            reply_markup=MAIN_KEYBOARD,
         )
 
     @router.message(Command("stop"))
@@ -59,8 +76,7 @@ def create_dispatcher(db: Database, config: Config, started_at: float) -> Dispat
         await db.set_subscriber_active(message.chat.id, False)
         await message.answer(templates.STOPPED)
 
-    @router.message(Command("status"))
-    async def cmd_status(message: Message) -> None:
+    async def send_status(message: Message) -> None:
         subscriber = await db.get_subscriber(message.chat.id)
         if subscriber is None:
             await message.answer(templates.NOT_SUBSCRIBED)
@@ -74,8 +90,52 @@ def create_dispatcher(db: Database, config: Config, started_at: float) -> Dispat
                 threshold=subscriber.min_impact,
                 categories=templates.categories_label(subscriber.muted_categories),
                 uptime=templates.format_uptime(time.monotonic() - started_at),
-            )
+            ),
+            reply_markup=MAIN_KEYBOARD,
         )
+
+    async def send_digest(message: Message) -> None:
+        """Топ новостей за 24 часа с учётом порога и замьюченных категорий подписчика."""
+        subscriber = await db.get_subscriber(message.chat.id)
+        if subscriber is None:
+            await message.answer(templates.NOT_SUBSCRIBED)
+            return
+        lines = []
+        for candidate in await db.digest_24h():
+            if candidate.score.impact < subscriber.min_impact:
+                continue
+            if candidate.score.category in subscriber.muted_categories:
+                continue
+            time_msk = parse_iso(candidate.item.published_at).astimezone(_MSK).strftime("%H:%M")
+            lines.append(
+                templates.digest_line(
+                    impact=candidate.score.impact,
+                    category=candidate.score.category,
+                    time_msk=time_msk,
+                    summary_ru=candidate.score.summary_ru,
+                    url=candidate.item.url,
+                    is_private=candidate.source_is_private,
+                )
+            )
+        await message.answer(
+            templates.digest(lines, subscriber.min_impact), reply_markup=MAIN_KEYBOARD
+        )
+
+    @router.message(Command("status"))
+    async def cmd_status(message: Message) -> None:
+        await send_status(message)
+
+    @router.message(Command("digest"))
+    async def cmd_digest(message: Message) -> None:
+        await send_digest(message)
+
+    @router.message(F.text == templates.BUTTON_STATUS)
+    async def button_status(message: Message) -> None:
+        await send_status(message)
+
+    @router.message(F.text == templates.BUTTON_DIGEST)
+    async def button_digest(message: Message) -> None:
+        await send_digest(message)
 
     @router.message(Command("threshold"))
     async def cmd_threshold(message: Message, command: CommandObject) -> None:

@@ -56,3 +56,49 @@ def test_long_summary_not_truncated_detail_is() -> None:
 
 def test_message_fits_telegram_limit() -> None:
     assert len(build(detail_ru="х" * 10000)) <= TG_MESSAGE_LIMIT
+
+
+def test_digest_line_format() -> None:
+    from src.delivery.templates import digest_line
+
+    line = digest_line(
+        impact=9, category="hack", time_msk="15:30",
+        summary_ru="Взлом биржи на $80 млн", url="https://example.com/x", is_private=False,
+    )
+    assert line == '🔓 <b>9</b>/10 · 15:30 · <a href="https://example.com/x">Взлом биржи на $80 млн</a>'
+
+
+def test_digest_line_private_and_long_summary() -> None:
+    from src.delivery.templates import digest_line
+
+    line = digest_line(
+        impact=7, category="market", time_msk="10:00",
+        summary_ru="Д" * 120, url=None, is_private=True,
+    )
+    assert "…" in line and "закрытого канала" in line and "<a " not in line
+
+
+def test_digest_assembles_and_respects_limit() -> None:
+    from src.delivery.templates import DIGEST_LIMIT, digest
+
+    lines = [f"строка {i}" for i in range(30)]
+    text = digest(lines, threshold=6)
+    assert text.startswith("📰 Топ новостей за 24 часа (impact ≥ 6):")
+    assert text.count("строка") == DIGEST_LIMIT
+    assert len(text) <= TG_MESSAGE_LIMIT
+
+
+def test_digest_empty() -> None:
+    from src.delivery.templates import digest
+
+    assert "нет новостей" in digest([], threshold=8)
+    assert "8" in digest([], threshold=8)
+
+
+def test_digest_drops_lines_when_over_limit() -> None:
+    from src.delivery.templates import digest
+
+    lines = ["х" * 500 for _ in range(15)]
+    text = digest(lines, threshold=6)
+    assert len(text) <= TG_MESSAGE_LIMIT
+    assert text.count("х" * 500) < 15
