@@ -18,16 +18,23 @@ from aiogram.types import (
     ReplyKeyboardMarkup,
 )
 
+from zoneinfo import ZoneInfo
+
 from src.config import Config
 from src.db import Database
 from src.delivery import templates
 from src.delivery.sender import build_news_message
-from src.models import CATEGORIES
+from src.delivery.sessions import label_key_for
+from src.models import CATEGORIES, DeliveryCandidate, parse_iso
 
 _QUIET_ARG = re.compile(r"^(\d{1,2})-(\d{1,2})$")
+_MSK = ZoneInfo("Europe/Moscow")
 
 MAIN_KEYBOARD = ReplyKeyboardMarkup(
-    keyboard=[[KeyboardButton(text=templates.BUTTON_DIGEST), KeyboardButton(text=templates.BUTTON_STATUS)]],
+    keyboard=[
+        [KeyboardButton(text=templates.BUTTON_DIGEST)],
+        [KeyboardButton(text=templates.BUTTON_SESSIONS), KeyboardButton(text=templates.BUTTON_STATUS)],
+    ],
     resize_keyboard=True,
     is_persistent=True,
 )
@@ -125,6 +132,21 @@ def create_dispatcher(db: Database, config: Config, started_at: float) -> Dispat
                 await message.answer(text, link_preview_options=preview)
             await asyncio.sleep(0.5)  # бережём лимиты Telegram при пачке сообщений
 
+    async def send_sessions(message: Message) -> None:
+        """Сводка за 24ч по торговым сессиям (одним сообщением)."""
+        subscriber = await db.get_subscriber(message.chat.id)
+        if subscriber is None:
+            await message.answer(templates.NOT_SUBSCRIBED)
+            return
+        buckets: dict[str, list[DeliveryCandidate]] = {}
+        for candidate in await db.digest_24h(limit=300):
+            published_msk = parse_iso(candidate.item.published_at).astimezone(_MSK)
+            key = label_key_for(published_msk.hour, published_msk.minute)
+            buckets.setdefault(key, []).append(candidate)
+        await message.answer(
+            templates.sessions_summary(buckets, subscriber.min_impact), reply_markup=MAIN_KEYBOARD
+        )
+
     @router.message(Command("status"))
     async def cmd_status(message: Message) -> None:
         await send_status(message)
@@ -133,6 +155,10 @@ def create_dispatcher(db: Database, config: Config, started_at: float) -> Dispat
     async def cmd_digest(message: Message) -> None:
         await send_digest(message)
 
+    @router.message(Command("sessions"))
+    async def cmd_sessions(message: Message) -> None:
+        await send_sessions(message)
+
     @router.message(F.text == templates.BUTTON_STATUS)
     async def button_status(message: Message) -> None:
         await send_status(message)
@@ -140,6 +166,10 @@ def create_dispatcher(db: Database, config: Config, started_at: float) -> Dispat
     @router.message(F.text == templates.BUTTON_DIGEST)
     async def button_digest(message: Message) -> None:
         await send_digest(message)
+
+    @router.message(F.text == templates.BUTTON_SESSIONS)
+    async def button_sessions(message: Message) -> None:
+        await send_sessions(message)
 
     @router.message(Command("threshold"))
     async def cmd_threshold(message: Message, command: CommandObject) -> None:

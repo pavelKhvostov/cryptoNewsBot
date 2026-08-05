@@ -54,6 +54,48 @@ def test_session_open_message_without_events() -> None:
     assert "Важных макро-событий в эту сессию нет" in text
 
 
+def make_candidate(impact: int, sentiment: str, summary: str = "Новость") -> "DeliveryCandidate":
+    from src.models import DeliveryCandidate, NewsItem, Score
+
+    item = NewsItem(
+        source_id=1, external_id="x", url=None, title=summary, content="",
+        published_at="2026-08-06T10:00:00Z", collected_at="2026-08-06T10:00:00Z", content_hash="h",
+    )
+    score = Score(
+        news_item_id=1, impact=impact, category="market", sentiment=sentiment, summary_ru=summary
+    )
+    return DeliveryCandidate(item=item, score=score, source_title="Feed", source_is_private=False)
+
+
+def test_sessions_summary_counts_mood_and_top() -> None:
+    from src.delivery.templates import sessions_summary
+
+    buckets = {
+        "us": [
+            make_candidate(9, "bearish", "Взлом биржи"),
+            make_candidate(4, "bearish", "Мелочь"),
+            make_candidate(7, "bullish", "ETF приток"),
+        ],
+    }
+    text = sessions_summary(buckets, threshold=6)
+    assert "🇺🇸 США (16:30–23:00 МСК)" in text
+    assert "Новостей: 3, важных (impact ≥ 6): 2" in text
+    assert "настроение: ▼ медвежье" in text
+    assert "Взлом биржи — 9/10" in text
+    assert "ETF приток — 7/10" in text
+    assert "Мелочь" not in text  # только топ-2
+    assert "🌏 Азия (03:00–10:00 МСК)" in text  # пустые сессии тоже показаны
+    assert "тишина, новостей не было" in text
+
+
+def test_sessions_summary_neutral_mood_on_tie() -> None:
+    from src.delivery.templates import sessions_summary
+
+    buckets = {"asia": [make_candidate(6, "bullish"), make_candidate(6, "bearish")]}
+    text = sessions_summary(buckets, threshold=6)
+    assert "настроение: ◆ нейтральное" in text
+
+
 async def test_service_state_roundtrip(db: Database) -> None:
     assert await db.get_state("session:us") is None
     await db.set_state("session:us", "2026-08-06")

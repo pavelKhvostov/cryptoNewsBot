@@ -4,7 +4,7 @@ from __future__ import annotations
 import html
 from zoneinfo import ZoneInfo
 
-from src.models import CalendarEvent, parse_iso
+from src.models import CalendarEvent, DeliveryCandidate, parse_iso
 
 _MSK = ZoneInfo("Europe/Moscow")
 
@@ -41,6 +41,7 @@ HELP = (
     "/status — статистика за 24 часа\n"
     "/threshold N — порог важности от 1 до 10, например /threshold 7\n"
     "/digest — топ новостей за последние сутки\n"
+    "/sessions — сводка по торговым сессиям за сутки\n"
     "/categories — включить/замьютить категории\n"
     "/quiet 23-08 — тихие часы по МСК (🚨 приходят всегда), /quiet off — сброс\n"
     "/help — эта справка"
@@ -78,6 +79,7 @@ NOT_SUBSCRIBED = "Ты ещё не подписан. Жми /start."
 UNKNOWN = "Не понял. /help — список команд."
 
 BUTTON_DIGEST = "📰 Новости за сутки"
+BUTTON_SESSIONS = "🕐 Сессии за сутки"
 BUTTON_STATUS = "📊 Статус"
 DIGEST_HEADER = "📰 Топ за 24 часа: {count} новостей с impact ≥ {threshold}. Отправляю…"
 DIGEST_EMPTY = (
@@ -116,6 +118,16 @@ SESSION_NO_EVENTS = "\n\nВажных макро-событий в эту сес
 MORNING_HEADER = "🌙 Пока ты спал (23:00–08:00 МСК) — топ-{count} новостей ночи:"
 MORNING_CALM = "🌙 Доброе утро! Ночь прошла спокойно: ничего с impact ≥ {threshold} не произошло."
 
+SESSIONS_SUMMARY_HEADER = "🕐 Сводка по сессиям за последние 24 часа:"
+SESSION_BUCKET_NAMES: dict[str, str] = {
+    "asia": "🌏 Азия (03:00–10:00 МСК)",
+    "europe": "🇪🇺 Европа (10:00–16:30 МСК)",
+    "us": "🇺🇸 США (16:30–23:00 МСК)",
+    "offhours": "🌙 Межсессионка (23:00–03:00 МСК)",
+}
+SESSION_BUCKET_EMPTY = "тишина, новостей не было"
+SESSION_MOOD = {"bullish": "▲ бычье", "bearish": "▼ медвежье", "neutral": "◆ нейтральное"}
+
 STARTUP_ALERT = "🤖 Бот запущен. Пропущенное за время простоя будет доставлено."
 HEALTH_ALERT = "⚠️ Коллектор «{name}» молчит уже {minutes} мин — проверь логи (data/sentinel.log)."
 RSS_FEED_ALERT = "⚠️ RSS-фид «{title}»: {failures} неудач подряд — возможно, фид сломался."
@@ -123,6 +135,38 @@ RSS_FEED_ALERT = "⚠️ RSS-фид «{title}»: {failures} неудач под�
 
 def categories_label(muted: list[str]) -> str:
     return CATEGORIES_ALL if not muted else "все, кроме: " + ", ".join(muted)
+
+
+def sessions_summary(buckets: dict[str, list[DeliveryCandidate]], threshold: int) -> str:
+    """Сводка за 24ч по сессиям: счётчики, настроение, топ-2 заголовка на сессию."""
+    parts = [SESSIONS_SUMMARY_HEADER]
+    for key in ("asia", "europe", "us", "offhours"):
+        name = SESSION_BUCKET_NAMES[key]
+        candidates = buckets.get(key, [])
+        if not candidates:
+            parts.append(f"<b>{name}</b>\n{SESSION_BUCKET_EMPTY}")
+            continue
+        important = sum(1 for c in candidates if c.score.impact >= threshold)
+        bulls = sum(1 for c in candidates if c.score.sentiment == "bullish")
+        bears = sum(1 for c in candidates if c.score.sentiment == "bearish")
+        mood_key = "bullish" if bulls > bears else "bearish" if bears > bulls else "neutral"
+        lines = [
+            f"<b>{name}</b>",
+            f"Новостей: {len(candidates)}, важных (impact ≥ {threshold}): {important} · "
+            f"настроение: {SESSION_MOOD[mood_key]}",
+        ]
+        top = sorted(candidates, key=lambda c: c.score.impact, reverse=True)[:2]
+        for candidate in top:
+            emoji = CATEGORY_EMOJI.get(candidate.score.category, CATEGORY_EMOJI["other"])
+            summary = candidate.score.summary_ru
+            if len(summary) > 80:
+                summary = summary[:79] + "…"
+            lines.append(f"{emoji} {html.escape(summary)} — {candidate.score.impact}/10")
+        parts.append("\n".join(lines))
+    text = "\n\n".join(parts)
+    if len(text) > TG_MESSAGE_LIMIT:
+        text = text[: TG_MESSAGE_LIMIT - 1] + "…"
+    return text
 
 
 def session_open_message(session_key: str, events: list[CalendarEvent]) -> str:
