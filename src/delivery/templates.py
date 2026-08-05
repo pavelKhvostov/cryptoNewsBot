@@ -79,12 +79,12 @@ UNKNOWN = "Не понял. /help — список команд."
 
 BUTTON_DIGEST = "📰 Новости за сутки"
 BUTTON_STATUS = "📊 Статус"
-DIGEST_HEADER = "📰 Топ новостей за 24 часа (impact ≥ {threshold}):"
+DIGEST_HEADER = "📰 Топ за 24 часа: {count} новостей с impact ≥ {threshold}. Отправляю…"
 DIGEST_EMPTY = (
     "За последние сутки нет новостей с impact ≥ {threshold}. "
     "Снизить порог: /threshold N."
 )
-DIGEST_LIMIT = 15
+DIGEST_LIMIT = 10
 
 STARTUP_ALERT = "🤖 Бот запущен. Пропущенное за время простоя будет доставлено."
 HEALTH_ALERT = "⚠️ Коллектор «{name}» молчит уже {minutes} мин — проверь логи (data/sentinel.log)."
@@ -93,41 +93,6 @@ RSS_FEED_ALERT = "⚠️ RSS-фид «{title}»: {failures} неудач под�
 
 def categories_label(muted: list[str]) -> str:
     return CATEGORIES_ALL if not muted else "все, кроме: " + ", ".join(muted)
-
-
-def digest_line(
-    *,
-    impact: int,
-    category: str,
-    time_msk: str,
-    summary_ru: str,
-    url: str | None,
-    is_private: bool,
-) -> str:
-    """Одна строка дайджеста: эмодзи, impact, время, кликабельный заголовок."""
-    emoji = CATEGORY_EMOJI.get(category, CATEGORY_EMOJI["other"])
-    label = summary_ru if len(summary_ru) <= 90 else summary_ru[:89] + "…"
-    escaped = html.escape(label)
-    if is_private:
-        text = f"{escaped} ({PRIVATE_SOURCE})"
-    elif url:
-        text = f'<a href="{html.escape(url, quote=True)}">{escaped}</a>'
-    else:
-        text = escaped
-    return f"{emoji} <b>{impact}</b>/10 · {time_msk} · {text}"
-
-
-def digest(lines: list[str], threshold: int) -> str:
-    """Собрать дайджест из готовых строк, не превышая лимит Telegram."""
-    if not lines:
-        return DIGEST_EMPTY.format(threshold=threshold)
-    selected = list(lines[:DIGEST_LIMIT])
-    while selected:
-        text = DIGEST_HEADER.format(threshold=threshold) + "\n\n" + "\n".join(selected)
-        if len(text) <= TG_MESSAGE_LIMIT:
-            return text
-        selected.pop()
-    return DIGEST_EMPTY.format(threshold=threshold)
 
 
 def calendar_announce(event: CalendarEvent, minutes: int) -> str:
@@ -180,49 +145,49 @@ def format_news(
     *,
     summary_ru: str,
     detail_ru: str = "",
+    market_ru: str = "",
     impact: int,
     category: str,
     sentiment: str,
     coins: list[str],
     time_msk: str,
     source_title: str,
-    url: str | None,
     is_private: bool,
     urgent_impact: int,
 ) -> str:
-    """Сообщение подписчику (HTML parse_mode): формат §9.2 + разворачиваемый пересказ.
+    """Сообщение подписчику (HTML): заголовок → текст новости → влияние на крипту → мета.
 
-    summary_ru не усекается; при нехватке места до лимита Telegram (4096)
-    усекается только detail_ru.
+    Без ссылок в тексте (картинка приходит превью над сообщением). summary_ru
+    не усекается; при нехватке места до 4096 усекается только detail_ru.
     """
     prefix = "🚨 " if impact >= urgent_impact else ""
     emoji = CATEGORY_EMOJI.get(category, CATEGORY_EMOJI["other"])
     head = f"{prefix}{emoji} <b>{html.escape(summary_ru)}</b>"
 
+    market_block = ""
+    if market_ru.strip():
+        market_block = f"💡 <b>Влияние на крипту:</b> {html.escape(market_ru.strip())}"
+
     meta = f"{SENTIMENT_MARK.get(sentiment, SENTIMENT_MARK['neutral'])} · impact {impact}/10"
     if coins:
         meta += " · " + ", ".join(coins)
-
-    if is_private:
-        source = PRIVATE_SOURCE
-    elif url:
-        source = f'<a href="{html.escape(url, quote=True)}">{html.escape(source_title)}</a>'
-    else:
-        source = html.escape(source_title)
-
+    source = PRIVATE_SOURCE if is_private else html.escape(source_title)
     tail = f"{meta}\n{time_msk} · {source}"
 
     detail = detail_ru.strip()
-    if detail and detail != summary_ru.strip():
-        # бюджет на цитату: лимит минус остальной текст, теги и переносы
-        budget = TG_MESSAGE_LIMIT - len(head) - len(tail) - len("<blockquote expandable></blockquote>") - 4
+    if detail == summary_ru.strip():
+        detail = ""
+    fixed_blocks = [head] + ([market_block] if market_block else []) + [tail]
+    if detail:
+        budget = TG_MESSAGE_LIMIT - sum(len(b) + 2 for b in fixed_blocks)
         escaped = html.escape(detail)
         if len(escaped) > budget:
             escaped = escaped[: max(budget - 1, 0)] + "…"
         if budget > 50:
-            return f"{head}\n\n<blockquote expandable>{escaped}</blockquote>\n{tail}"
+            blocks = [head, escaped] + ([market_block] if market_block else []) + [tail]
+            return "\n\n".join(blocks)
 
-    text = f"{head}\n\n{tail}"
+    text = "\n\n".join(fixed_blocks)
     if len(text) > TG_MESSAGE_LIMIT:
         text = text[: TG_MESSAGE_LIMIT - 1] + "…"
     return text

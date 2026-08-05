@@ -25,6 +25,36 @@ STALE_HOURS = 6  # скоренное, но никому не прошедшее
 _QUIET_RE = re.compile(r"^(\d{1,2})-(\d{1,2})$")
 
 
+def build_news_message(
+    candidate: DeliveryCandidate, urgent_impact: int
+) -> tuple[str, LinkPreviewOptions]:
+    """Текст сообщения + опции превью (картинка статьи НАД текстом, ссылок в тексте нет)."""
+    time_msk = parse_iso(candidate.item.published_at).astimezone(MSK).strftime("%H:%M")
+    text = templates.format_news(
+        summary_ru=candidate.score.summary_ru,
+        detail_ru=candidate.score.detail_ru,
+        market_ru=candidate.score.market_ru,
+        impact=candidate.score.impact,
+        category=candidate.score.category,
+        sentiment=candidate.score.sentiment,
+        coins=candidate.score.coins,
+        time_msk=time_msk,
+        source_title=candidate.source_title,
+        is_private=candidate.source_is_private,
+        urgent_impact=urgent_impact,
+    )
+    if candidate.item.url and not candidate.source_is_private:
+        preview = LinkPreviewOptions(
+            is_disabled=False,
+            url=candidate.item.url,
+            prefer_large_media=True,
+            show_above_text=True,
+        )
+    else:
+        preview = LinkPreviewOptions(is_disabled=True)
+    return text, preview
+
+
 def in_quiet_hours(quiet_hours: str | None, msk_hour: int) -> bool:
     """Формат '23-08' по МСК; интервал может переходить через полночь."""
     if not quiet_hours:
@@ -114,27 +144,7 @@ class Sender:
 
     async def _send(self, subscriber: Subscriber, candidate: DeliveryCandidate) -> int | None:
         """Отправка одному подписчику; None — не отправлено."""
-        time_msk = parse_iso(candidate.item.published_at).astimezone(MSK).strftime("%H:%M")
-        text = templates.format_news(
-            summary_ru=candidate.score.summary_ru,
-            detail_ru=candidate.score.detail_ru,
-            impact=candidate.score.impact,
-            category=candidate.score.category,
-            sentiment=candidate.score.sentiment,
-            coins=candidate.score.coins,
-            time_msk=time_msk,
-            source_title=candidate.source_title,
-            url=candidate.item.url,
-            is_private=candidate.source_is_private,
-            urgent_impact=self._config.scoring.urgent_impact,
-        )
-        # превью ссылки подтягивает картинку статьи; для приватных источников — без превью
-        if candidate.item.url and not candidate.source_is_private:
-            preview = LinkPreviewOptions(
-                is_disabled=False, url=candidate.item.url, prefer_large_media=True
-            )
-        else:
-            preview = LinkPreviewOptions(is_disabled=True)
+        text, preview = build_news_message(candidate, self._config.scoring.urgent_impact)
         for attempt in range(2):
             try:
                 message = await self._bot.send_message(

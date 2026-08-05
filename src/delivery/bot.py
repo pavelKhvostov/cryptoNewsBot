@@ -1,13 +1,13 @@
-"""M8 — команды aiogram-бота: /start /stop /status /threshold /categories /quiet /help
-и команды владельца /sources /mute_source /unmute_source."""
+"""M8 — команды aiogram-бота: /start /stop /status /threshold /digest /categories /quiet
+/help и команды владельца /sources /mute_source /unmute_source."""
 from __future__ import annotations
 
+import asyncio
 import re
 import time
 
-from zoneinfo import ZoneInfo
-
 from aiogram import Dispatcher, F, Router
+from aiogram.exceptions import TelegramRetryAfter
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import (
     CallbackQuery,
@@ -21,10 +21,10 @@ from aiogram.types import (
 from src.config import Config
 from src.db import Database
 from src.delivery import templates
-from src.models import CATEGORIES, parse_iso
+from src.delivery.sender import build_news_message
+from src.models import CATEGORIES
 
 _QUIET_ARG = re.compile(r"^(\d{1,2})-(\d{1,2})$")
-_MSK = ZoneInfo("Europe/Moscow")
 
 MAIN_KEYBOARD = ReplyKeyboardMarkup(
     keyboard=[[KeyboardButton(text=templates.BUTTON_DIGEST), KeyboardButton(text=templates.BUTTON_STATUS)]],
@@ -95,31 +95,35 @@ def create_dispatcher(db: Database, config: Config, started_at: float) -> Dispat
         )
 
     async def send_digest(message: Message) -> None:
-        """Топ новостей за 24 часа с учётом порога и замьюченных категорий подписчика."""
+        """Топ за 24 часа: каждая новость отдельным сообщением с картинкой-превью."""
         subscriber = await db.get_subscriber(message.chat.id)
         if subscriber is None:
             await message.answer(templates.NOT_SUBSCRIBED)
             return
-        lines = []
-        for candidate in await db.digest_24h():
-            if candidate.score.impact < subscriber.min_impact:
-                continue
-            if candidate.score.category in subscriber.muted_categories:
-                continue
-            time_msk = parse_iso(candidate.item.published_at).astimezone(_MSK).strftime("%H:%M")
-            lines.append(
-                templates.digest_line(
-                    impact=candidate.score.impact,
-                    category=candidate.score.category,
-                    time_msk=time_msk,
-                    summary_ru=candidate.score.summary_ru,
-                    url=candidate.item.url,
-                    is_private=candidate.source_is_private,
-                )
+        selected = [
+            candidate
+            for candidate in await db.digest_24h()
+            if candidate.score.impact >= subscriber.min_impact
+            and candidate.score.category not in subscriber.muted_categories
+        ][: templates.DIGEST_LIMIT]
+        if not selected:
+            await message.answer(
+                templates.DIGEST_EMPTY.format(threshold=subscriber.min_impact),
+                reply_markup=MAIN_KEYBOARD,
             )
+            return
         await message.answer(
-            templates.digest(lines, subscriber.min_impact), reply_markup=MAIN_KEYBOARD
+            templates.DIGEST_HEADER.format(count=len(selected), threshold=subscriber.min_impact),
+            reply_markup=MAIN_KEYBOARD,
         )
+        for candidate in selected:
+            text, preview = build_news_message(candidate, config.scoring.urgent_impact)
+            try:
+                await message.answer(text, link_preview_options=preview)
+            except TelegramRetryAfter as exc:
+                await asyncio.sleep(exc.retry_after + 1)
+                await message.answer(text, link_preview_options=preview)
+            await asyncio.sleep(0.5)  # бережём лимиты Telegram при пачке сообщений
 
     @router.message(Command("status"))
     async def cmd_status(message: Message) -> None:

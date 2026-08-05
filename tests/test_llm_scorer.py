@@ -18,6 +18,7 @@ VALID_RESPONSE = json.dumps(
         "coins": ["btc", "$ETH", ""],
         "summary_ru": "ФРС сохранила ставку.",
         "detail_ru": "ФРС оставила ставку без изменений. Пауэлл намекнул на паузу до конца года.",
+        "market_ru": "Нейтрально-позитивно для BTC: неопределённость по ставке снята.",
     },
     ensure_ascii=False,
 )
@@ -100,6 +101,7 @@ async def test_llm_score_used(monkeypatch: pytest.MonkeyPatch) -> None:
     assert score.impact == 8
     assert score.summary_ru == "ФРС сохранила ставку."
     assert "Пауэлл" in score.detail_ru
+    assert "BTC" in score.market_ru
 
 
 async def test_groq_500_falls_back_to_keywords(monkeypatch: pytest.MonkeyPatch) -> None:

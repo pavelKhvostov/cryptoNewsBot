@@ -78,6 +78,7 @@ class Score:
     coins: list[str] = field(default_factory=list)
     summary_ru: str = ""
     detail_ru: str = ""  # подробный пересказ по-русски (Ф2, LLM); пусто = нет
+    market_ru: str = ""  # влияние на крипторынок по-русски (LLM); пусто = нет
     scored_by: str = "keywords"  # 'llm' | 'keywords'
     scored_at: str = ""
 

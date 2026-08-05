@@ -31,12 +31,13 @@ LLM_CONTENT_LIMIT = 1500
 SYSTEM_PROMPT = """Ты — аналитик крипторынка. Оцени новость и верни СТРОГО JSON без пояснений:
 {"impact": <0-10>, "category": "<macro|regulation|hack|whale|listing|etf_institutional|market|other>",
  "sentiment": "<bullish|bearish|neutral>", "coins": ["<тикеры>"], "summary_ru": "<1-2 предложения по-русски>",
- "detail_ru": "<подробный пересказ новости по-русски, 2-5 предложений: все ключевые факты, цифры и имена>"}
+ "detail_ru": "<подробный пересказ новости по-русски, 2-5 предложений: все ключевые факты, цифры и имена>",
+ "market_ru": "<влияние на крипторынок по-русски, 1-2 предложения: на какие монеты и как может повлиять>"}
 Шкала impact: 0-3 шум/реклама/мнение без фактов; 4-5 заметно для отдельных монет;
 6-7 значимо для рынка (регуляция, листинги, крупные партнёрства);
 8 макро-данные и решения ФРС; 9-10 срочное: взломы, банкротства, запреты, форс-мажор.
 Рекламные и реферальные посты, розыгрыши, «сигналы» без новости — всегда impact 0-2.
-summary_ru и detail_ru — факты, без воды, без эмодзи."""
+summary_ru, detail_ru и market_ru — факты, без воды, без эмодзи."""
 
 
 def keyword_score(text: str) -> tuple[int, str]:
@@ -107,6 +108,9 @@ def parse_llm_response(text: str) -> dict[str, Any] | None:
     detail_ru = data.get("detail_ru", "")
     if not isinstance(detail_ru, str):
         detail_ru = ""
+    market_ru = data.get("market_ru", "")
+    if not isinstance(market_ru, str):
+        market_ru = ""
 
     return {
         "impact": impact,
@@ -115,6 +119,7 @@ def parse_llm_response(text: str) -> dict[str, Any] | None:
         "coins": coins,
         "summary_ru": summary_ru.strip(),
         "detail_ru": detail_ru.strip(),
+        "market_ru": market_ru.strip(),
     }
 
 
@@ -207,6 +212,7 @@ class Scorer:
                     coins=parsed["coins"],
                     summary_ru=parsed["summary_ru"],
                     detail_ru=parsed["detail_ru"],
+                    market_ru=parsed["market_ru"],
                     scored_by="llm",
                     scored_at=iso_utc(datetime.now(timezone.utc)),
                 )
