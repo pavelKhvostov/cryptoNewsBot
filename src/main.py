@@ -117,6 +117,43 @@ async def pipeline_worker(
             queue.task_done()
 
 
+RESCORE_BATCH = 8
+RESCORE_MAX_ATTEMPTS = 2
+RESCORE_IDLE_SECONDS = 60
+
+
+async def rescore_batch(db: Database, scorer: Scorer, attempts: dict[int, int]) -> int:
+    """Одна пачка апгрейда keyword-оценок до LLM; вернуть число обработанных."""
+    batch = [
+        (item, title, trust)
+        for item, title, trust in await db.keyword_scored_recent(limit=RESCORE_BATCH * 3)
+        if attempts.get(item.id or 0, 0) < RESCORE_MAX_ATTEMPTS
+    ][:RESCORE_BATCH]
+    for item, source_title, trust in batch:
+        score = await scorer.try_llm(item, source_title, trust)
+        if score is not None:
+            await db.save_score(score)
+        else:
+            attempts[item.id or 0] = attempts.get(item.id or 0, 0) + 1
+    return len(batch)
+
+
+async def rescore_worker(db: Database, scorer: Scorer) -> None:
+    """Фоновый апгрейд: новости, оценённые keywords (бэклог/фолбэк), переоцениваются LLM."""
+    attempts: dict[int, int] = {}
+    while True:
+        try:
+            processed = await rescore_batch(db, scorer, attempts)
+        except Exception:
+            log.exception("Ошибка пере-оценки")
+            processed = 0
+        if processed:
+            log.info("Пере-оценка LLM: обработано %d", processed)
+            await asyncio.sleep(5)
+        else:
+            await asyncio.sleep(RESCORE_IDLE_SECONDS)
+
+
 async def run() -> None:
     config = Config.load()
     if config.groq_api_key is None:
@@ -169,6 +206,8 @@ async def run() -> None:
         )
     else:
         log.info("CRYPTOPANIC_TOKEN не задан — коллектор CryptoPanic выключен")
+    if scorer.llm_available:
+        tasks.append(asyncio.create_task(rescore_worker(db, scorer), name="rescore"))
     stop_task = asyncio.create_task(stop.wait(), name="stop")
     log.info("CryptoNews Sentinel запущен")
 

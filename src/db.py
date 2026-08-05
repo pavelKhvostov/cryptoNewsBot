@@ -351,8 +351,10 @@ class Database:
                 score.scored_at,
             ),
         )
+        # доставленные/отфильтрованные не возвращаем в очередь при пере-оценке
         await self.conn.execute(
-            "UPDATE news_items SET status = 'scored' WHERE id = ?", (score.news_item_id,)
+            "UPDATE news_items SET status = 'scored' WHERE id = ? AND status IN ('new', 'scored', 'error')",
+            (score.news_item_id,),
         )
         await self.conn.commit()
 
@@ -370,6 +372,29 @@ class Database:
         )
         rows = await cursor.fetchall()
         return [_row_to_candidate(row) for row in rows]
+
+    async def keyword_scored_recent(
+        self, window_hours: int = 24, limit: int = 10
+    ) -> list[tuple[NewsItem, str, str]]:
+        """(item, title источника, trust) keyword-оценённых оригиналов за окно — для пере-оценки LLM.
+
+        Недоставленные первыми (успеть до отправки), затем по важности.
+        """
+        cursor = await self.conn.execute(
+            """
+            SELECT n.*, src.title AS source_title, src.trust AS source_trust
+            FROM news_items n
+            JOIN scores s ON s.news_item_id = n.id
+            JOIN sources src ON src.id = n.source_id
+            WHERE s.scored_by = 'keywords' AND n.duplicate_of IS NULL
+              AND n.status != 'duplicate' AND n.collected_at >= ?
+            ORDER BY CASE WHEN n.status = 'scored' THEN 0 ELSE 1 END, s.impact DESC, n.id DESC
+            LIMIT ?
+            """,
+            (_cutoff_iso(window_hours), limit),
+        )
+        rows = await cursor.fetchall()
+        return [(_row_to_news_item(row), row["source_title"], row["source_trust"]) for row in rows]
 
     async def digest_24h(self, limit: int = 100) -> list[DeliveryCandidate]:
         """Оригиналы за 24 часа со скорами, самые важные и свежие сверху — для /digest."""

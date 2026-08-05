@@ -195,26 +195,39 @@ class Scorer:
     def __init__(self, config: Config) -> None:
         self._llm: LlmScorer | None = LlmScorer(config) if config.groq_api_key else None
 
-    async def score(self, item: NewsItem, source_title: str, trust: str) -> Score:
+    @property
+    def llm_available(self) -> bool:
+        return self._llm is not None
+
+    async def try_llm(self, item: NewsItem, source_title: str, trust: str) -> Score | None:
+        """LLM-оценка без фолбэка; None — LLM выключен или не ответил валидно."""
         if item.id is None:
             raise ValueError("NewsItem без id: сначала insert_news_item")
+        if self._llm is None:
+            return None
+        parsed = await self._llm.score(item, source_title, trust)
+        if parsed is None:
+            return None
+        impact = parsed["impact"]
+        if trust == "opinion":
+            impact = min(impact, OPINION_IMPACT_CAP)
+        return Score(
+            news_item_id=item.id,
+            impact=impact,
+            category=parsed["category"],
+            sentiment=parsed["sentiment"],
+            coins=parsed["coins"],
+            summary_ru=parsed["summary_ru"],
+            detail_ru=parsed["detail_ru"],
+            market_ru=parsed["market_ru"],
+            scored_by="llm",
+            scored_at=iso_utc(datetime.now(timezone.utc)),
+        )
+
+    async def score(self, item: NewsItem, source_title: str, trust: str) -> Score:
+        result = await self.try_llm(item, source_title, trust)
+        if result is not None:
+            return result
         if self._llm is not None:
-            parsed = await self._llm.score(item, source_title, trust)
-            if parsed is not None:
-                impact = parsed["impact"]
-                if trust == "opinion":
-                    impact = min(impact, OPINION_IMPACT_CAP)
-                return Score(
-                    news_item_id=item.id,
-                    impact=impact,
-                    category=parsed["category"],
-                    sentiment=parsed["sentiment"],
-                    coins=parsed["coins"],
-                    summary_ru=parsed["summary_ru"],
-                    detail_ru=parsed["detail_ru"],
-                    market_ru=parsed["market_ru"],
-                    scored_by="llm",
-                    scored_at=iso_utc(datetime.now(timezone.utc)),
-                )
             log.warning("LLM недоступен для #%d — keyword-фолбэк", item.id)
         return score_item(item, trust)
