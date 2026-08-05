@@ -29,7 +29,11 @@ def build_news_message(
     candidate: DeliveryCandidate, urgent_impact: int
 ) -> tuple[str, LinkPreviewOptions]:
     """Текст сообщения + опции превью (картинка статьи НАД текстом, ссылок в тексте нет)."""
-    time_msk = parse_iso(candidate.item.published_at).astimezone(MSK).strftime("%H:%M")
+    from src.delivery.sessions import label_key_for  # локальный импорт: sessions использует sender
+
+    published_msk = parse_iso(candidate.item.published_at).astimezone(MSK)
+    time_msk = published_msk.strftime("%H:%M")
+    session = templates.SESSION_LABELS[label_key_for(published_msk.hour, published_msk.minute)]
     text = templates.format_news(
         summary_ru=candidate.score.summary_ru,
         detail_ru=candidate.score.detail_ru,
@@ -42,6 +46,7 @@ def build_news_message(
         source_title=candidate.source_title,
         is_private=candidate.source_is_private,
         urgent_impact=urgent_impact,
+        session_label=session,
     )
     if candidate.item.url and not candidate.source_is_private:
         preview = LinkPreviewOptions(

@@ -117,7 +117,14 @@ _SCHEMA_V3 = """
 ALTER TABLE scores ADD COLUMN market_ru TEXT NOT NULL DEFAULT '';
 """
 
-_MIGRATIONS: list[str] = [_SCHEMA_V1, _SCHEMA_V2, _SCHEMA_V3]
+_SCHEMA_V4 = """
+CREATE TABLE service_state (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+"""
+
+_MIGRATIONS: list[str] = [_SCHEMA_V1, _SCHEMA_V2, _SCHEMA_V3, _SCHEMA_V4]
 
 
 def _cutoff_iso(window_hours: int) -> str:
@@ -159,6 +166,23 @@ def _row_to_candidate(row: aiosqlite.Row) -> DeliveryCandidate:
         score=score,
         source_title=row["source_title"],
         source_is_private=bool(row["source_is_private"]),
+    )
+
+
+def _row_to_calendar_event(row: aiosqlite.Row) -> CalendarEvent:
+    return CalendarEvent(
+        id=row["id"],
+        external_key=row["external_key"],
+        title=row["title"],
+        country=row["country"],
+        impact=row["impact"],
+        event_time=row["event_time"],
+        forecast=row["forecast"],
+        previous=row["previous"],
+        actual=row["actual"],
+        announced_60=bool(row["announced_60"]),
+        announced_5=bool(row["announced_5"]),
+        result_sent=bool(row["result_sent"]),
     )
 
 
@@ -396,8 +420,8 @@ class Database:
         rows = await cursor.fetchall()
         return [(_row_to_news_item(row), row["source_title"], row["source_trust"]) for row in rows]
 
-    async def digest_24h(self, limit: int = 100) -> list[DeliveryCandidate]:
-        """Оригиналы за 24 часа со скорами, самые важные и свежие сверху — для /digest."""
+    async def digest_24h(self, limit: int = 100, window_hours: int = 24) -> list[DeliveryCandidate]:
+        """Оригиналы за окно со скорами, самые важные и свежие сверху — для дайджестов."""
         cursor = await self.conn.execute(
             """
             SELECT n.*, s.impact, s.category, s.sentiment, s.coins, s.summary_ru, s.detail_ru, s.market_ru,
@@ -409,10 +433,31 @@ class Database:
             ORDER BY s.impact DESC, n.id DESC
             LIMIT ?
             """,
-            (_cutoff_iso(24), limit),
+            (_cutoff_iso(window_hours), limit),
         )
         rows = await cursor.fetchall()
         return [_row_to_candidate(row) for row in rows]
+
+    # --- service_state (служебные отметки: анонсы сессий, утренний дайджест) ---
+
+    async def get_state(self, key: str) -> str | None:
+        cursor = await self.conn.execute("SELECT value FROM service_state WHERE key = ?", (key,))
+        row = await cursor.fetchone()
+        return row["value"] if row else None
+
+    async def set_state(self, key: str, value: str) -> None:
+        await self.conn.execute(
+            "INSERT OR REPLACE INTO service_state (key, value) VALUES (?, ?)", (key, value)
+        )
+        await self.conn.commit()
+
+    async def calendar_events_between(self, start_iso: str, end_iso: str) -> list[CalendarEvent]:
+        cursor = await self.conn.execute(
+            "SELECT * FROM calendar_events WHERE event_time >= ? AND event_time < ? ORDER BY event_time",
+            (start_iso, end_iso),
+        )
+        rows = await cursor.fetchall()
+        return [_row_to_calendar_event(row) for row in rows]
 
     # --- subscribers ---
 
@@ -564,23 +609,7 @@ class Database:
             "SELECT * FROM calendar_events WHERE result_sent = 0 ORDER BY event_time"
         )
         rows = await cursor.fetchall()
-        return [
-            CalendarEvent(
-                id=r["id"],
-                external_key=r["external_key"],
-                title=r["title"],
-                country=r["country"],
-                impact=r["impact"],
-                event_time=r["event_time"],
-                forecast=r["forecast"],
-                previous=r["previous"],
-                actual=r["actual"],
-                announced_60=bool(r["announced_60"]),
-                announced_5=bool(r["announced_5"]),
-                result_sent=bool(r["result_sent"]),
-            )
-            for r in rows
-        ]
+        return [_row_to_calendar_event(row) for row in rows]
 
     async def set_calendar_flag(self, event_id: int, flag: str) -> None:
         if flag not in ("announced_60", "announced_5", "result_sent"):

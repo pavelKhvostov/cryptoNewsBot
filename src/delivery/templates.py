@@ -86,6 +86,36 @@ DIGEST_EMPTY = (
 )
 DIGEST_LIMIT = 10
 
+# Торговые сессии (все времена МСК)
+SESSION_LABELS: dict[str, str] = {
+    "asia": "🌏 Азия",
+    "europe": "🇪🇺 Европа",
+    "us": "🇺🇸 США",
+    "offhours": "🌙 тонкий рынок",
+}
+SESSION_OPEN: dict[str, str] = {
+    "asia": (
+        "🌏 <b>Открылась азиатская сессия</b> (03:00–11:00 МСК).\n"
+        "Обычно спокойная, объёмы ниже; следим за новостями Китая и Японии. "
+        "На тонком рынке возможны резкие свечи."
+    ),
+    "europe": (
+        "🇪🇺 <b>Открылась европейская сессия</b> (10:00–18:30 МСК).\n"
+        "Рынок просыпается, объёмы растут; возможны новости ЕЦБ и регуляции ЕС."
+    ),
+    "us": (
+        "🇺🇸 <b>Открылась американская сессия</b> (16:30–23:00 МСК).\n"
+        "Самая волатильная: макро-данные США, потоки ETF, решения SEC. "
+        "Пересечение с Европой до 18:30 — максимум ликвидности."
+    ),
+}
+SESSION_EVENTS_HEADER = "\n\nМакро-события в эту сессию:"
+SESSION_EVENT_LINE = "\n• {time} МСК — {title} ({country}){forecast}"
+SESSION_NO_EVENTS = "\n\nВажных макро-событий в эту сессию нет."
+
+MORNING_HEADER = "🌙 Пока ты спал (23:00–08:00 МСК) — топ-{count} новостей ночи:"
+MORNING_CALM = "🌙 Доброе утро! Ночь прошла спокойно: ничего с impact ≥ {threshold} не произошло."
+
 STARTUP_ALERT = "🤖 Бот запущен. Пропущенное за время простоя будет доставлено."
 HEALTH_ALERT = "⚠️ Коллектор «{name}» молчит уже {minutes} мин — проверь логи (data/sentinel.log)."
 RSS_FEED_ALERT = "⚠️ RSS-фид «{title}»: {failures} неудач подряд — возможно, фид сломался."
@@ -93,6 +123,21 @@ RSS_FEED_ALERT = "⚠️ RSS-фид «{title}»: {failures} неудач под�
 
 def categories_label(muted: list[str]) -> str:
     return CATEGORIES_ALL if not muted else "все, кроме: " + ", ".join(muted)
+
+
+def session_open_message(session_key: str, events: list[CalendarEvent]) -> str:
+    """Анонс открытия сессии + макро-события, попадающие в её окно."""
+    text = SESSION_OPEN[session_key]
+    if not events:
+        return text + SESSION_NO_EVENTS
+    text += SESSION_EVENTS_HEADER
+    for event in events:
+        time_msk = parse_iso(event.event_time).astimezone(_MSK).strftime("%H:%M")
+        forecast = f", прогноз {event.forecast}" if event.forecast else ""
+        text += SESSION_EVENT_LINE.format(
+            time=time_msk, title=event.title, country=event.country, forecast=forecast
+        )
+    return text
 
 
 def calendar_announce(event: CalendarEvent, minutes: int) -> str:
@@ -154,6 +199,7 @@ def format_news(
     source_title: str,
     is_private: bool,
     urgent_impact: int,
+    session_label: str = "",
 ) -> str:
     """Сообщение подписчику (HTML): заголовок → текст новости → влияние на крипту → мета.
 
@@ -171,6 +217,8 @@ def format_news(
     meta = f"{SENTIMENT_MARK.get(sentiment, SENTIMENT_MARK['neutral'])} · impact {impact}/10"
     if coins:
         meta += " · " + ", ".join(coins)
+    if session_label:
+        meta += f" · {session_label}"
     source = PRIVATE_SOURCE if is_private else html.escape(source_title)
     tail = f"{meta}\n{time_msk} · {source}"
 

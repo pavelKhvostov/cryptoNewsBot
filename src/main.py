@@ -25,6 +25,7 @@ from src.db import Database
 from src.delivery import templates
 from src.delivery.bot import create_dispatcher
 from src.delivery.sender import Sender
+from src.delivery.sessions import SessionScheduler
 from src.ops.health import HealthMonitor
 from src.models import RawItem
 from src.pipeline import dedup
@@ -208,6 +209,7 @@ async def run() -> None:
         log.info("CRYPTOPANIC_TOKEN не задан — коллектор CryptoPanic выключен")
     if scorer.llm_available:
         tasks.append(asyncio.create_task(rescore_worker(db, scorer), name="rescore"))
+    tasks.append(asyncio.create_task(SessionScheduler(bot, db, config).run(), name="sessions"))
     stop_task = asyncio.create_task(stop.wait(), name="stop")
     log.info("CryptoNews Sentinel запущен")
 
