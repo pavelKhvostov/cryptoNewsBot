@@ -1,0 +1,35 @@
+telegram_channels:            # источники Telethon
+  - id: "@Mr_Trader_Pro"      # публичный: юзернейм
+    title: "Mr Trader Pro"
+    trust: opinion            # opinion | news
+  - id: -1001234567890        # приватный: числовой chat_id (получить scripts/list_dialogs.py)
+    title: "С 0 до Сатоши"
+    trust: opinion
+    private: true             # факты пересказывать, текст не ретранслировать
+rss_feeds:
+  - url: "https://www.coindesk.com/arc/outboundfeeds/rss/"
+    title: CoinDesk
+  - url: "https://cointelegraph.com/rss"
+    title: Cointelegraph
+  - url: "https://www.theblock.co/rss.xml"
+    title: The Block
+  - url: "https://decrypt.co/feed"
+    title: Decrypt
+intervals:
+  rss_seconds: 90
+  cryptopanic_seconds: 300
+  ff_calendar_seconds: 600
+  ff_calendar_hot_seconds: 120      # в окне ±30 мин от high-impact события
+scoring:
+  min_impact_default: 6
+  urgent_impact: 9                  # 🚨 и мгновенная доставка
+  max_posts_per_hour: 6             # антифлуд на подписчика (кроме 🚨)
+dedup:
+  fuzzy_threshold: 85               # rapidfuzz token_set_ratio
+  window_hours: 24
+llm:
+  provider: groq
+  model: "llama-3.3-70b-versatile"
+  temperature: 0.2
+  max_retries: 3
+  timeout_seconds: 20

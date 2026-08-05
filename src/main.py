@@ -1,0 +1,144 @@
+"""Entrypoint: конфиг → БД → asyncio-таски (коллекторы, пайплайн, sender, бот)."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import signal
+import time
+from typing import NamedTuple
+
+from aiogram import Bot
+from aiogram.client.default import DefaultBotProperties
+from aiogram.enums import ParseMode
+
+from src.collectors.rss_poller import RssPoller
+from src.collectors.tg_listener import TgListener
+from src.config import Config, ConfigError
+from src.db import Database
+from src.delivery.bot import create_dispatcher
+from src.delivery.sender import Sender
+from src.models import RawItem
+from src.pipeline import dedup
+from src.pipeline.normalizer import normalize
+from src.pipeline.scorer import score_item
+
+log = logging.getLogger(__name__)
+
+DB_PATH = "data/sentinel.db"
+LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
+
+
+class SourceInfo(NamedTuple):
+    id: int
+    trust: str
+    is_private: bool
+
+
+SourceMap = dict[tuple[str, str], SourceInfo]
+
+
+def setup_logging() -> None:
+    logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO").upper(), format=LOG_FORMAT)
+
+
+async def register_sources(db: Database, config: Config) -> SourceMap:
+    mapping: SourceMap = {}
+    for channel in config.telegram_channels:
+        source_id = await db.upsert_source(
+            "telegram", str(channel.id), channel.title, channel.trust, channel.private
+        )
+        mapping[("telegram", str(channel.id))] = SourceInfo(source_id, channel.trust, channel.private)
+    for feed in config.rss_feeds:
+        source_id = await db.upsert_source("rss", feed.url, feed.title)
+        mapping[("rss", feed.url)] = SourceInfo(source_id, "news", False)
+    return mapping
+
+
+async def process_raw_item(raw: RawItem, db: Database, config: Config, sources: SourceMap) -> None:
+    """Нормализация → вставка → дедуп → скоринг."""
+    info = sources.get((raw.source_type, raw.source_identifier))
+    if info is None:
+        log.warning("Неизвестный источник: %s %s", raw.source_type, raw.source_identifier)
+        return
+    item = normalize(raw, info.id)
+    item_id = await db.insert_news_item(item)
+    if item_id is None:
+        return  # уже видели этот external_id — UNIQUE(source_id, external_id)
+    item.id = item_id
+    if await dedup.check_duplicate(db, item, config.dedup.window_hours) is not None:
+        return  # дубликаты не скорятся и не доставляются
+    await db.save_score(score_item(item, info.trust))
+
+
+async def pipeline_worker(
+    queue: "asyncio.Queue[RawItem]", db: Database, config: Config, sources: SourceMap
+) -> None:
+    while True:
+        raw = await queue.get()
+        try:
+            await process_raw_item(raw, db, config, sources)
+        except Exception:  # один битый элемент не роняет пайплайн
+            log.exception("Ошибка пайплайна: %.80s", raw.title)
+        finally:
+            queue.task_done()
+
+
+async def run() -> None:
+    config = Config.load()
+    if config.groq_api_key is None:
+        log.warning("GROQ_API_KEY не задан — скоринг в режиме keywords-only")
+
+    db = Database()
+    await db.connect(DB_PATH)
+    sources = await register_sources(db, config)
+    queue: "asyncio.Queue[RawItem]" = asyncio.Queue()
+
+    bot = Bot(
+        config.bot_token,
+        default=DefaultBotProperties(parse_mode=ParseMode.HTML, link_preview_is_disabled=True),
+    )
+    dispatcher = create_dispatcher(db, config, started_at=time.monotonic())
+
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, stop.set)
+
+    tasks = [
+        asyncio.create_task(TgListener(config, queue).run(), name="tg_listener"),
+        asyncio.create_task(RssPoller(config, queue).run(), name="rss_poller"),
+        asyncio.create_task(pipeline_worker(queue, db, config, sources), name="pipeline"),
+        asyncio.create_task(Sender(bot, db, config).run(), name="sender"),
+        asyncio.create_task(dispatcher.start_polling(bot, handle_signals=False), name="bot"),
+    ]
+    stop_task = asyncio.create_task(stop.wait(), name="stop")
+    log.info("CryptoNews Sentinel запущен")
+    try:
+        done, _ = await asyncio.wait([*tasks, stop_task], return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            if task is not stop_task and task.exception() is not None:
+                raise task.exception()  # type: ignore[misc]
+        log.info("Получен сигнал остановки, завершаюсь")
+    finally:
+        for task in (*tasks, stop_task):
+            task.cancel()
+        await asyncio.gather(*tasks, stop_task, return_exceptions=True)
+        await bot.session.close()
+        await db.close()
+
+
+def main() -> None:
+    setup_logging()
+    try:
+        asyncio.run(run())
+    except ConfigError as exc:
+        log.critical("Ошибка конфигурации: %s", exc)
+        raise SystemExit(1) from None
+    except Exception as exc:
+        log.critical("Фатальная ошибка: %s", exc)
+        raise SystemExit(1) from exc
+
+
+if __name__ == "__main__":
+    main()

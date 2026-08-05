@@ -1,0 +1,8 @@
+services:
+  sentinel:
+    build: .
+    container_name: crypto-news-sentinel
+    restart: always
+    env_file: .env
+    volumes:
+      - ./data:/app/data

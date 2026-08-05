@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Test Feed</title>
+    <link>https://example.com</link>
+    <description>Fixture feed</description>
+    <item>
+      <title>Bitcoin ETF approved by SEC</title>
+      <link>https://example.com/etf</link>
+      <guid>etf-1</guid>
+      <pubDate>Tue, 05 Aug 2025 10:00:00 GMT</pubDate>
+      <description>&lt;p&gt;The &lt;b&gt;SEC&lt;/b&gt; approved a spot &amp;quot;ETF&amp;quot; today.&lt;/p&gt;</description>
+    </item>
+    <item>
+      <title>Entry without published date</title>
+      <link>https://example.com/nodate</link>
+      <guid>nodate-1</guid>
+      <description>Plain text summary</description>
+    </item>
+    <item>
+      <title>Entry from the future</title>
+      <link>https://example.com/future</link>
+      <guid>future-1</guid>
+      <pubDate>Fri, 01 Jan 2100 00:00:00 GMT</pubDate>
+      <description>Time traveller news</description>
+    </item>
+  </channel>
+</rss>
